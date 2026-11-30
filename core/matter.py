@@ -28,13 +28,13 @@ def load(book, journal: str, month: str | None = None) -> tuple[str, str]:
         raise RuntimeError(f"{journal}: matter अभी paste नहीं हुआ")
 
     if textutil.is_html(raw):                      # शीट में असली HTML पड़ा हो तो जस का तस
-        html = raw.replace("{MONTH}", month)
+        html = raw.replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month)
     else:
         try:
             col = sheets.header_index(book, config.TAB_MATTER, "Paste_Draft_Matter_Here") + 1
             html = richtext.cell_html(book, config.TAB_MATTER, row["_row"], col, month)
         except Exception as e:
             print(f"[चेतावनी] {journal}: रंगीन matter नहीं पढ़ पाया ({e}) — सादा टेक्स्ट इस्तेमाल हो रहा है")
-            html = textutil.to_html(raw.replace("{MONTH}", month))
+            html = textutil.to_html(raw.replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month))
     _cache[key] = (html, str(row.get("Subject_Topic_Hint", "")))
     return _cache[key]
