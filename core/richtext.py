@@ -77,7 +77,7 @@ def rich_to_html(text: str, runs: list, base_fmt: dict, month: str) -> str:
         s, e = starts[i], min(starts[i + 1], total)
         if e <= s:
             continue
-        seg = u16[2 * s:2 * e].decode("utf-16-le", "ignore").replace("{MONTH}", month)
+        seg = u16[2 * s:2 * e].decode("utf-16-le", "ignore").replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month)
         f = _norm({**(base_fmt or {}), **(run.get("format") or {})})
         # रन में रंग/लिंक न हो तो cell का रंग (base) लागू
         esc = _html.escape(seg)
