@@ -33,7 +33,14 @@ ST_PENDING, ST_DRAFT, ST_SENT = "Pending", "Draft_Created", "Sent"
 ST_FAILED, ST_SKIPPED = "Failed", "Skipped"
 ST_SENDING, ST_CHECK = "Sending", "Check"   # Sending = भेजने से पहले दावा (दोबारा न जाए); Check = नतीजा अनिश्चित
 
-SLOTS = ("09:00", "12:00", "15:00", "18:00")
+SLOTS = ("14:00", "16:00", "18:00", "20:00")
+# हर स्लॉट पर हर जर्नल का अकाउंट (ईमेल का @ से पहले वाला नाम)
+SLOT_ACCOUNTS = {
+    "14:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editor"},
+    "16:00": {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},
+    "18:00": {"IJRPA": "editor", "IJARP": "editor", "PCR": "editor"},
+    "20:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editorial"},
+}
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Kolkata"))
 EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 (BCC)
 DRAFTS_PER_SLOT = int(os.getenv("DRAFTS_PER_SLOT", 5))   # Time_Slots_Schedule से बदल सकता है
