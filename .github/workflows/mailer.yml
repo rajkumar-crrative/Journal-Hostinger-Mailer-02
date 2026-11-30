@@ -1,0 +1,89 @@
+name: Journal Hostinger Mailer
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "send = ड्राफ़्ट बनाकर भेजो | draft = सिर्फ़ ड्राफ़्ट"
+        default: "send"
+      slot:
+        description: "09:00 / 12:00 / 15:00 / 18:00 (खाली = अपने-आप)"
+        default: ""
+      dry_run:
+        description: "1 = मुख्य रन सिर्फ़ टेस्ट (कुछ नहीं बनेगा/भेजेगा/लिखेगा)"
+        default: "1"
+      run_test:
+        description: "1 = Test_Check के 8 मेल भी भेजो (असली मेल जाते हैं)"
+        default: "0"
+      run_main:
+        description: "1 = मुख्य स्लॉट रन भी चलाओ"
+        default: "1"
+  schedule:            # IST 09:00, 12:00, 15:00, 18:00 (UTC में)
+    - cron: "30 3 * * *"
+    - cron: "30 6 * * *"
+    - cron: "30 9 * * *"
+    - cron: "30 12 * * *"
+
+concurrency: journal-mailer
+
+jobs:
+  send-emails:
+    # ऑटो-रन तभी चलेगा जब repo Variable AUTO_RUN = 1 हो (टेस्ट पूरे होने तक बंद रखो)
+    if: github.event_name != 'schedule' || vars.AUTO_RUN == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      SHEET_ID: ${{ secrets.SHEET_ID }}
+      GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+      PASS_IJRPA_EDITOR: ${{ secrets.PASS_IJRPA_EDITOR }}
+      PASS_IJRPA_PUBLISHER: ${{ secrets.PASS_IJRPA_PUBLISHER }}
+      PASS_IJRPA_EDITORIAL: ${{ secrets.PASS_IJRPA_EDITORIAL }}
+      PASS_IJARP_EDITOR: ${{ secrets.PASS_IJARP_EDITOR }}
+      PASS_IJARP_ADMIN: ${{ secrets.PASS_IJARP_ADMIN }}
+      PASS_IJARP_EDITORIAL: ${{ secrets.PASS_IJARP_EDITORIAL }}
+      PASS_PCR_EDITOR: ${{ secrets.PASS_PCR_EDITOR }}
+      PASS_PCR_EDITORIAL: ${{ secrets.PASS_PCR_EDITORIAL }}
+      DELAY_BATCH_MIN: ${{ vars.DELAY_BATCH_MIN || '120' }}
+      DELAY_BATCH_MAX: ${{ vars.DELAY_BATCH_MAX || '240' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Verify secrets available
+        run: |
+          echo "SHEET_ID loaded: ${#SHEET_ID}"
+          echo "GOOGLE_CREDENTIALS_JSON loaded: ${#GOOGLE_CREDENTIALS_JSON}"
+          for v in PASS_IJRPA_EDITOR PASS_IJRPA_PUBLISHER PASS_IJRPA_EDITORIAL \
+                   PASS_IJARP_EDITOR PASS_IJARP_ADMIN PASS_IJARP_EDITORIAL \
+                   PASS_PCR_EDITOR PASS_PCR_EDITORIAL; do
+            [ -n "${!v}" ] || { echo "MISSING: $v"; exit 1; }
+          done
+          echo "All 8 Hostinger password secrets wired successfully."
+
+      - name: "Email_Check - ईमेल सत्यापन (Genuine / Invalid)"
+        run: python main.py --verify
+
+      - name: "Test_Check - 8 अकाउंट से 8 मेल, 1 मिनट के अंतर पर (सिर्फ़ हाथ से रन पर)"
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_test == '1'
+        run: python main.py --test-check
+
+      - name: "Slot run - 3 जर्नल एक साथ, ड्राफ़्ट बनाओ + भेजो"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_main != '0'
+        env:
+          MODE_IN: ${{ github.event.inputs.mode || vars.AUTO_MODE || 'send' }}
+          SLOT_IN: ${{ github.event.inputs.slot }}
+          DRY_IN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run || '0' }}
+        run: |
+          ARGS="--mode $MODE_IN"
+          [ -n "$SLOT_IN" ] && ARGS="$ARGS --slot $SLOT_IN"
+          [ "$DRY_IN" = "1" ] && ARGS="$ARGS --dry-run"
+          python main.py $ARGS
