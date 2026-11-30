@@ -1,12 +1,14 @@
 name: Journal Hostinger Mailer
 
 on:
+  # GitHub schedule late chalta hai, isliye har slot se ~35 minute PEHLE shuru.
+  # Pehle tayyari (install + Email_Check), phir ghadi dekhkar theek slot-time par bhejna.
   # IST -> UTC (5:30 ghante peeche)
   schedule:
-    - cron: "30 8 * * *"    # 14:00 IST (dopahar 2:00)
-    - cron: "30 10 * * *"   # 16:00 IST (shaam 4:00)
-    - cron: "30 12 * * *"   # 18:00 IST (shaam 6:00)
-    - cron: "30 14 * * *"   # 20:00 IST (raat 8:00)
+    - cron: "55 7 * * *"    # 13:25 IST shuru  -> 14:00 IST (dopahar 2) par bhejega
+    - cron: "55 9 * * *"    # 15:25 IST shuru  -> 16:00 IST (shaam 4) par bhejega
+    - cron: "55 11 * * *"   # 17:25 IST shuru  -> 18:00 IST (shaam 6) par bhejega
+    - cron: "55 13 * * *"   # 19:25 IST shuru  -> 20:00 IST (raat 8) par bhejega
   workflow_dispatch:
     inputs:
       action:
@@ -36,7 +38,7 @@ concurrency:
 jobs:
   send-emails:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       TZ_NAME: Asia/Kolkata
       SHEET_ID: ${{ secrets.SHEET_ID }}
@@ -69,18 +71,18 @@ jobs:
           if [ -n "$missing" ]; then echo "Secrets gayab:$missing"; exit 1; fi
           echo "Sab secrets maujood hain"
 
-      - name: Decide slot (schedule se)
+      - name: Decide slot
         id: slot
         run: |
           case "${{ github.event.schedule }}" in
-            "30 8 * * *")  echo "slot=14:00" >> "$GITHUB_OUTPUT" ;;
-            "30 10 * * *") echo "slot=16:00" >> "$GITHUB_OUTPUT" ;;
-            "30 12 * * *") echo "slot=18:00" >> "$GITHUB_OUTPUT" ;;
-            "30 14 * * *") echo "slot=20:00" >> "$GITHUB_OUTPUT" ;;
+            "55 7 * * *")  echo "slot=14:00" >> "$GITHUB_OUTPUT" ;;
+            "55 9 * * *")  echo "slot=16:00" >> "$GITHUB_OUTPUT" ;;
+            "55 11 * * *") echo "slot=18:00" >> "$GITHUB_OUTPUT" ;;
+            "55 13 * * *") echo "slot=20:00" >> "$GITHUB_OUTPUT" ;;
             *)             echo "slot=${{ inputs.slot }}" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      # --- haath se chalane par ---
+      # ---------------- haath se chalane par ----------------
       - name: Email_Check (hath se)
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'verify'
         run: python main.py --verify ${{ inputs.dry_run && '--dry-run' || '' }}
@@ -93,11 +95,32 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'slot'
         run: python main.py --mode ${{ inputs.mode }} --slot ${{ steps.slot.outputs.slot }} ${{ inputs.dry_run && '--dry-run' || '' }}
 
-      # --- schedule par apne-aap ---
-      - name: Email_Check (schedule)
+      # ---------------- schedule par apne-aap ----------------
+      - name: Email_Check (schedule, tayyari)
         if: github.event_name == 'schedule'
         run: python main.py --verify
 
-      - name: Slot run (schedule)
+      - name: Slot-time ka intezaar (IST)
+        id: wait
         if: github.event_name == 'schedule'
+        run: |
+          SLOT="${{ steps.slot.outputs.slot }}"
+          target=$(TZ=Asia/Kolkata date -d "today $SLOT" +%s)
+          now=$(date +%s)
+          diff=$((target - now))
+          echo "Abhi IST: $(TZ=Asia/Kolkata date '+%H:%M:%S') | Slot: $SLOT | fark: ${diff}s"
+          if [ "$diff" -gt 0 ]; then
+            echo "Ruk raha hoon, ${diff} second baad theek $SLOT IST par shuru hoga"
+            sleep "$diff"
+          elif [ "$diff" -lt -3600 ]; then
+            echo "Slot se 60 minute se zyada late — galat time par mail nahi bhejunga, skip."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            echo "Slot-time nikal chuka ($((-diff))s late) — turant shuru."
+          fi
+          echo "Shuru: $(TZ=Asia/Kolkata date '+%H:%M:%S') IST"
+
+      - name: Slot run (schedule)
+        if: github.event_name == 'schedule' && steps.wait.outputs.skip != 'true'
         run: python main.py --mode send --slot ${{ steps.slot.outputs.slot }}
