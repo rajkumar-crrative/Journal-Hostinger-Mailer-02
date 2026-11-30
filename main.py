@@ -142,7 +142,7 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
     """एक जर्नल के सारे ड्राफ़्ट एक-एक करके, 2-4 मिनट के अंतर पर। बाक़ी जर्नल साथ-साथ अपने थ्रेड में।"""
     try:
         book = book_factory()
-        primary = config.SLOTS.index(slot) % len(accs)      # इस स्लॉट का अकाउंट: 09→पहला, 12→दूसरा, 15→तीसरा, 18→फिर पहला
+        primary = 0                                         # accs में सिर्फ़ इस स्लॉट का तय अकाउंट है
         rot = accounts.Rotator(accs, primary)
         log(f"  {journal}: स्लॉट {slot} का अकाउंट = {accs[primary].email} (सारे ड्राफ़्ट इसी से)")
         subj = itertools.cycle(subj_list)
@@ -220,7 +220,7 @@ def run_slot(book, a) -> None:
             html, _ = matter.load(book, j, month)
             if (bad := safety.matter_problems(html, j)):
                 raise RuntimeError(f"matter अस्वीकृत: {bad}")
-            jobs.append((j, groups, html, subjects.load(book, j, month), accounts.load(book, j)))
+            jobs.append((j, groups, html, subjects.load(book, j, month), accounts.for_slot(book, j, slot)))
         except Exception as e:
             report.fail(j, 0, str(e))
     if not jobs:
