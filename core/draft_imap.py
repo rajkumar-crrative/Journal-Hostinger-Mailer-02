@@ -1,124 +1,43 @@
-"""IMAP: Drafts में ड्राफ़्ट बनाना, Sent में कॉपी रखना, भेजने के बाद ड्राफ़्ट हटाना।
-प्राप्तकर्ता BCC में, TO में भेजने वाला अकाउंट ख़ुद।"""
-import imaplib
-import re
-import time
-from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
-
-import config
-from core import textutil
+"""रन रिपोर्ट: कंसोल + GitHub Actions Summary।"""
+import os
+import threading
+from collections import defaultdict
 
 
-def build_message(sender: str, recipients: list[str], subject: str, html: str) -> EmailMessage:
-    msg = EmailMessage()
-    msg["From"], msg["To"] = sender, sender
-    msg["Bcc"] = ", ".join(recipients)
-    msg["Subject"] = subject
-    msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1])
-    if config.LIST_UNSUB:                       # बल्क-मेल का मानक हेडर: स्पैम-शिकायत की जगह "unsubscribe" बटन
-        msg["List-Unsubscribe"] = f"<mailto:{sender}?subject=unsubscribe>"
-    msg.set_content(textutil.html_to_text(html))
-    msg.add_alternative(html, subtype="html")
-    return msg
+class Report:
+    def __init__(self, mode: str, slot: str, month: str):
+        self.mode, self.slot, self.month = mode, slot, month
+        self.stats = defaultdict(lambda: {"ok": 0, "fail": 0, "drafts": 0})
+        self.notes: list[str] = []
+        self._lock = threading.Lock()
 
+    def ok(self, journal, n=1, draft=False):
+        with self._lock:
+            self.stats[journal]["ok"] += n
+            self.stats[journal]["drafts"] += int(draft)
 
-def _q(name: str) -> str:
-    return f'"{name}"' if " " in name else name
+    def fail(self, journal, n=1, why=""):
+        with self._lock:
+            self.stats[journal]["fail"] += n
+            if why:
+                self.notes.append(f"{journal}: {why}")
 
+    def note(self, text):
+        with self._lock:
+            self.notes.append(text)
 
-def _find_folder(imap, special_flag: str, fallback: str) -> str:
-    """IMAP LIST से Drafts/Sent का असली नाम (\\Drafts / \\Sent फ़्लैग से)।"""
-    try:
-        _, data = imap.list()
-        for line in data or []:
-            s = line.decode("utf-8", "ignore") if isinstance(line, bytes) else str(line)
-            if special_flag.lower() in s.lower():
-                m = re.search(r'"([^"]+)"\s*$', s) or re.search(r"(\S+)\s*$", s)
-                if m:
-                    return m.group(1)
-    except Exception:
-        pass
-    return fallback
+    def render(self) -> str:
+        lines = [f"## रिपोर्ट — मोड={self.mode}, स्लॉट={self.slot}, महीना={self.month}",
+                 "| जर्नल | सफल | विफल | ड्राफ़्ट |", "|---|---|---|---|"]
+        for j, s in self.stats.items():
+            lines.append(f"| {j} | {s['ok']} | {s['fail']} | {s['drafts']} |")
+        lines += [f"- {n}" for n in self.notes]
+        return "\n".join(lines)
 
-
-def _append(imap, folder: str, flags: str, msg: EmailMessage) -> bool:
-    date = imaplib.Time2Internaldate(time.time())
-    typ, _ = imap.append(_q(folder), flags, date, msg.as_bytes())
-    if typ == "OK":
-        return True
-    imap.create(_q(folder))                      # फ़ोल्डर न हो तो बनाकर दोबारा
-    typ, _ = imap.append(_q(folder), flags, date, msg.as_bytes())
-    return typ == "OK"
-
-
-def _login(account):
-    imap = imaplib.IMAP4_SSL(config.IMAP_HOST, config.IMAP_PORT)
-    imap.login(account.email, account.password)
-    return imap
-
-
-def save_draft(account, msg: EmailMessage) -> bool:
-    """Drafts में सेव (विफल हो तो False — भेजना नहीं रुकना चाहिए)।"""
-    if config.DRY_RUN:
-        return True
-    try:
-        imap = _login(account)
-        try:
-            folder = _find_folder(imap, r"\Drafts", config.DRAFTS_FOLDER)
-            return _append(imap, folder, r"(\Draft)", msg)
-        finally:
-            imap.logout()
-    except Exception:
-        return False
-
-
-def create_draft(account, recipients: list[str], subject: str, html: str) -> EmailMessage:
-    """सिर्फ़-ड्राफ़्ट मोड: सेव न हो तो एरर।"""
-    msg = build_message(account.email, recipients, subject, html)
-    if config.DRY_RUN:
-        return msg
-    imap = _login(account)
-    try:
-        folder = _find_folder(imap, r"\Drafts", config.DRAFTS_FOLDER)
-        if not _append(imap, folder, r"(\Draft)", msg):
-            raise RuntimeError(f"IMAP ड्राफ़्ट सेव विफल: {folder}")
-    finally:
-        imap.logout()
-    return msg
-
-
-def finalize_sent(account, msg: EmailMessage, remove_draft: bool = True, save_sent: bool = True) -> dict:
-    """भेजने के बाद: Sent में कॉपी रखो और (चाहें तो) Drafts वाली कॉपी हटाओ। सब best-effort।"""
-    res = {"sent_saved": False, "draft_removed": False}
-    if config.DRY_RUN:
-        return {"sent_saved": True, "draft_removed": True}
-    try:
-        imap = _login(account)
-    except Exception:
-        return res
-    try:
-        if save_sent:
-            try:
-                folder = _find_folder(imap, r"\Sent", config.SENT_FOLDER)
-                res["sent_saved"] = _append(imap, folder, r"(\Seen)", msg)
-            except Exception:
-                pass
-        if remove_draft:
-            try:
-                dfolder = _find_folder(imap, r"\Drafts", config.DRAFTS_FOLDER)
-                imap.select(_q(dfolder))
-                typ, data = imap.uid("SEARCH", None, "HEADER", "Message-ID", f'"{msg["Message-ID"]}"')
-                for uid in (data[0].split() if typ == "OK" and data and data[0] else []):
-                    imap.uid("STORE", uid, "+FLAGS", r"(\Deleted)")
-                imap.expunge()
-                res["draft_removed"] = True
-            except Exception:
-                pass
-    finally:
-        try:
-            imap.logout()
-        except Exception:
-            pass
-    return res
+    def emit(self):
+        text = self.render()
+        print(text)
+        path = os.getenv("GITHUB_STEP_SUMMARY")
+        if path:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(text + "\n")
