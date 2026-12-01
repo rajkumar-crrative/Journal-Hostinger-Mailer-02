@@ -31,10 +31,11 @@ PHARMA_ONLY_JOURNAL = "PCR"          # pharmacy/medical सिर्फ़ PCR �
 
 ST_PENDING, ST_DRAFT, ST_SENT = "Pending", "Draft_Created", "Sent"
 ST_FAILED, ST_SKIPPED = "Failed", "Skipped"
+ST_BOUNCED = "Bounced"                       # भेजने के बाद बाउंस हुई ईमेल
 ST_SENDING, ST_CHECK = "Sending", "Check"   # Sending = भेजने से पहले दावा (दोबारा न जाए); Check = नतीजा अनिश्चित
 
 SLOTS = ("14:00", "16:00", "18:00", "20:00")
-# हर स्लॉट पर हर जर्नल का अकाउंट (ईमेल का @ से पहले वाला नाम)
+# हर स्लॉट पर हर जर्नल का एक तय अकाउंट (ईमेल का @ से पहले वाला नाम); उसी से 5 ड्राफ़्ट × 50 ईमेल
 SLOT_ACCOUNTS = {
     "14:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editor"},
     "16:00": {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},
@@ -96,3 +97,13 @@ def account_password(journal: str, email: str) -> str:
     if not val:
         raise RuntimeError(f"Secret नहीं मिला: {key}")
     return val
+
+
+def now_ist_dt() -> datetime:
+    return datetime.now(TZ)
+
+LIST_UNSUB = os.getenv("LIST_UNSUB", "1") == "1"      # List-Unsubscribe हेडर (स्पैम-शिकायत घटाता है)
+MAX_REFUSED_RATIO = float(os.getenv("MAX_REFUSED_RATIO", "0.3"))   # एक ड्राफ़्ट में इससे ज़्यादा ईमेल ठुकराई गईं तो जर्नल रुके
+STRICT_MATTER = os.getenv("STRICT_MATTER", "0") == "1"   # 1 = स्पैमी matter पर जर्नल रोको (डिफ़ॉल्ट 0 = सिर्फ़ चेतावनी)
+BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट से पहले बाउंस-सफ़ाई
+BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
