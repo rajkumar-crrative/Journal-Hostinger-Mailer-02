@@ -17,6 +17,8 @@ def build_message(sender: str, recipients: list[str], subject: str, html: str) -
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1])
+    if config.LIST_UNSUB:                       # बल्क-मेल का मानक हेडर: स्पैम-शिकायत की जगह "unsubscribe" बटन
+        msg["List-Unsubscribe"] = f"<mailto:{sender}?subject=unsubscribe>"
     msg.set_content(textutil.html_to_text(html))
     msg.add_alternative(html, subtype="html")
     return msg
