@@ -30,13 +30,47 @@ def subject_problems(subject: str, journal: str) -> list[str]:
     return bad
 
 
+SPAM_PHRASES = re.compile(
+    r"(click\s*here|act\s*now|guaranteed|you\s*are\s*a\s*winner|100%\s*free|make\s*money|earn\s*money|"
+    r"buy\s*now|limited\s*time\s*offer|risk[\s-]*free|cash\s*prize|lottery)", re.I)
+SHORTENERS = re.compile(r"(bit\.ly|tinyurl|goo\.gl|t\.co/|cutt\.ly|rb\.gy|is\.gd)", re.I)
+
+
+def matter_warnings(html: str) -> list[str]:
+    """matter की स्पैम-संभावना की चेतावनियाँ (भेजना नहीं रोकतीं, सिर्फ़ लॉग में दिखती हैं)।"""
+    text = re.sub(r"<[^>]+>", " ", html)
+    words = re.findall(r"[A-Za-z]{3,}", text)
+    warn = []
+    if words and sum(w.isupper() for w in words) / len(words) > 0.30:
+        warn.append("बहुत ज़्यादा बड़े अक्षर (ALL CAPS)")
+    if text.count("!") > 2:
+        warn.append("2 से ज़्यादा '!'")
+    links = re.findall(r"https?://", html, re.I)
+    if len(links) > 3:
+        warn.append(f"{len(links)} लिंक (3 से कम रखो)")
+    if "<img" in html.lower():
+        warn.append("matter में तस्वीर (img) है — स्पैम-फ़िल्टर पर असर")
+    if re.search(r"\bfree\b", text, re.I):
+        warn.append("matter में 'free' शब्द")
+    if (m := SPAM_PHRASES.search(text)):
+        warn.append(f"स्पैमी वाक्य: '{m.group(0)}'")
+    if SHORTENERS.search(html):
+        warn.append("लिंक-शॉर्टनर (bit.ly आदि)")
+    return warn
+
+
 def matter_problems(html: str, journal: str) -> list[str]:
-    """matter में सिर्फ़ pharma-रूल जाँचा जाता है। matter आपका है, उसमें 'Unsubscribe' जैसे शब्द रह सकते हैं
-    (वह पाबंदी सिर्फ़ सब्जेक्ट पर है)।"""
+    """matter रोकने वाली बातें: pharma-रूल (सिर्फ़ PCR में), खुले स्पैम वाक्य, लिंक-शॉर्टनर।
+    ('Unsubscribe' जैसे शब्द की पाबंदी सिर्फ़ सब्जेक्ट पर है।)"""
     bad = []
     text = re.sub(r"<[^>]+>", " ", html)
     if journal != config.PHARMA_ONLY_JOURNAL and PHARMA_WORDS.search(text):
         bad.append("matter में pharmacy/medical शब्द (सिर्फ़ PCR)")
+    if config.STRICT_MATTER:                    # डिफ़ॉल्ट बंद: जर्नल का काम कभी न रुके
+        if (m := SPAM_PHRASES.search(text)):
+            bad.append(f"स्पैमी वाक्य: '{m.group(0)}'")
+        if SHORTENERS.search(html):
+            bad.append("लिंक-शॉर्टनर (bit.ly आदि) — असली लिंक रखो")
     return bad
 
 
