@@ -17,8 +17,10 @@ class Account:
 
 
 def load(book, journal: str) -> list[Account]:
+    names = {config.SLOT_ACCOUNTS[s][journal].lower() for s in config.SLOTS}   # सिर्फ़ स्लॉट-तालिका वाले अकाउंट
     rows = [r for r in sheets.active_rows(book, config.TAB_ACCOUNTS)
-            if str(r.get("Journal_Category", "")).strip().upper() == journal]
+            if str(r.get("Journal_Category", "")).strip().upper() == journal
+            and str(r.get("Hostinger_Email_ID", "")).split("@")[0].strip().lower() in names]
     accs = []
     for r in rows:
         email = str(r["Hostinger_Email_ID"]).strip()
@@ -42,11 +44,10 @@ def for_slot(book, journal: str, slot: str) -> list[Account]:
 
 
 def load_all(book) -> list[Account]:
-    """टेस्ट के लिए: हर जर्नल के वे अकाउंट जो किसी स्लॉट में आते हैं (IJRPA, IJARP, PCR क्रम में)।"""
+    """टेस्ट के लिए: स्लॉट-तालिका के सभी अकाउंट (IJRPA, IJARP, PCR क्रम में) = 8।"""
     out = []
     for j in config.JOURNALS:
-        names = {config.SLOT_ACCOUNTS[s][j].lower() for s in config.SLOTS}
-        out.extend(acc for acc in load(book, j) if _local(acc) in names)
+        out.extend(load(book, j))
     return out
 
 
