@@ -1,35 +1,31 @@
 name: Journal Hostinger Mailer
 
 on:
-  # GitHub schedule late chalta hai, isliye har slot se ~35 minute PEHLE shuru.
-  # Pehle tayyari (install + Email_Check), phir ghadi dekhkar theek slot-time par bhejna.
+  # GitHub schedule late chalta hai, isliye har slot se ~35 minute PEHLE shuru:
+  # tayyari (install + Email_Check) -> phir ghadi (IST) dekhkar theek slot-time par mail.
   # IST -> UTC (5:30 ghante peeche)
   schedule:
-    - cron: "55 7 * * *"    # 13:25 IST shuru  -> 14:00 IST (dopahar 2) par bhejega
-    - cron: "55 9 * * *"    # 15:25 IST shuru  -> 16:00 IST (shaam 4) par bhejega
-    - cron: "55 11 * * *"   # 17:25 IST shuru  -> 18:00 IST (shaam 6) par bhejega
-    - cron: "55 13 * * *"   # 19:25 IST shuru  -> 20:00 IST (raat 8) par bhejega
+    - cron: "55 7 * * *"    # 13:25 IST shuru -> 14:00 par bhejega
+    - cron: "55 9 * * *"    # 15:25 IST shuru -> 16:00 par bhejega
+    - cron: "55 11 * * *"   # 17:25 IST shuru -> 18:00 par bhejega
+    - cron: "55 13 * * *"   # 19:25 IST shuru -> 20:00 par bhejega
   workflow_dispatch:
     inputs:
-      action:
-        description: "Kya chalana hai"
-        type: choice
-        default: verify
-        options: [verify, test-check, slot]
-      slot:
-        description: "Slot (sirf action=slot ke liye)"
-        type: choice
-        default: "14:00"
-        options: ["14:00", "16:00", "18:00", "20:00"]
       mode:
-        description: "send = draft banao + bhejo, draft = sirf draft"
-        type: choice
-        default: send
-        options: [send, draft]
+        description: "send = ड्राफ़्ट बनाकर भेजो | draft = सिर्फ़ ड्राफ़्ट"
+        default: "send"
+      slot:
+        description: "14:00 / 16:00 / 18:00 / 20:00 (खाली = अपने-आप)"
+        default: ""
       dry_run:
-        description: "Dry-run (kuch bhi nahi bhejega/likhega)"
-        type: boolean
-        default: true
+        description: "1 = मुख्य रन सिर्फ़ टेस्ट (कुछ नहीं बनेगा/भेजेगा/लिखेगा)"
+        default: "1"
+      run_test:
+        description: "1 = Test_Check के 8 मेल भी भेजो (असली मेल जाते हैं)"
+        default: "0"
+      run_main:
+        description: "1 = मुख्य स्लॉट रन भी चलाओ"
+        default: "1"
 
 concurrency:
   group: hostinger-mailer
@@ -71,40 +67,53 @@ jobs:
           if [ -n "$missing" ]; then echo "Secrets gayab:$missing"; exit 1; fi
           echo "Sab secrets maujood hain"
 
-      - name: Decide slot
-        id: slot
+      - name: Prepare (slot, mode, dry-run tay karo)
+        id: p
+        env:
+          EVENT: ${{ github.event_name }}
+          CRON: ${{ github.event.schedule }}
+          IN_MODE: ${{ inputs.mode }}
+          IN_SLOT: ${{ inputs.slot }}
+          IN_DRY: ${{ inputs.dry_run }}
+          IN_TEST: ${{ inputs.run_test }}
+          IN_MAIN: ${{ inputs.run_main }}
         run: |
-          case "${{ github.event.schedule }}" in
-            "55 7 * * *")  echo "slot=14:00" >> "$GITHUB_OUTPUT" ;;
-            "55 9 * * *")  echo "slot=16:00" >> "$GITHUB_OUTPUT" ;;
-            "55 11 * * *") echo "slot=18:00" >> "$GITHUB_OUTPUT" ;;
-            "55 13 * * *") echo "slot=20:00" >> "$GITHUB_OUTPUT" ;;
-            *)             echo "slot=${{ inputs.slot }}" >> "$GITHUB_OUTPUT" ;;
-          esac
+          if [ "$EVENT" = "schedule" ]; then
+            case "$CRON" in
+              "55 7 * * *")  SLOT="14:00" ;;
+              "55 9 * * *")  SLOT="16:00" ;;
+              "55 11 * * *") SLOT="18:00" ;;
+              "55 13 * * *") SLOT="20:00" ;;
+              *) echo "Anjaan schedule: $CRON"; exit 1 ;;
+            esac
+            MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; WAIT="1"
+          else
+            SLOT="$IN_SLOT"; MODE="${IN_MODE:-send}"; RUN_MAIN="${IN_MAIN:-1}"; RUN_TEST="${IN_TEST:-0}"; WAIT="0"
+            if [ "$IN_DRY" = "1" ]; then DRY="--dry-run"; else DRY=""; fi
+          fi
+          case "$MODE" in send|draft) ;; *) echo "mode sirf send ya draft"; exit 1 ;; esac
+          if [ -n "$SLOT" ]; then
+            case "$SLOT" in 14:00|16:00|18:00|20:00) ;; *) echo "slot galat: $SLOT"; exit 1 ;; esac
+          fi
+          echo "event=$EVENT slot=${SLOT:-auto} mode=$MODE dry=${DRY:-NO} run_main=$RUN_MAIN run_test=$RUN_TEST"
+          {
+            echo "slot=$SLOT"; echo "mode=$MODE"; echo "dry=$DRY"
+            echo "run_main=$RUN_MAIN"; echo "run_test=$RUN_TEST"; echo "wait=$WAIT"
+          } >> "$GITHUB_OUTPUT"
 
-      # ---------------- haath se chalane par ----------------
-      - name: Email_Check (hath se)
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'verify'
-        run: python main.py --verify ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Email_Check - ईमेल सत्यापन (Genuine / Invalid)
+        run: python main.py --verify ${{ steps.p.outputs.dry }}
 
-      - name: Test_Check (hath se)
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'test-check'
-        run: python main.py --test-check ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Test_Check - 8 अकाउंट से 8 मेल, 1 मिनट के अंतर पर (सिर्फ़ हाथ से रन पर)
+        if: steps.p.outputs.run_test == '1'
+        run: python main.py --test-check ${{ steps.p.outputs.dry }}
 
-      - name: Slot run (hath se)
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'slot'
-        run: python main.py --mode ${{ inputs.mode }} --slot ${{ steps.slot.outputs.slot }} ${{ inputs.dry_run && '--dry-run' || '' }}
-
-      # ---------------- schedule par apne-aap ----------------
-      - name: Email_Check (schedule, tayyari)
-        if: github.event_name == 'schedule'
-        run: python main.py --verify
-
-      - name: Slot-time ka intezaar (IST)
+      - name: Slot-time ka intezaar (sirf schedule par, IST)
         id: wait
-        if: github.event_name == 'schedule'
+        if: steps.p.outputs.wait == '1'
+        env:
+          SLOT: ${{ steps.p.outputs.slot }}
         run: |
-          SLOT="${{ steps.slot.outputs.slot }}"
           target=$(TZ=Asia/Kolkata date -d "today $SLOT" +%s)
           now=$(date +%s)
           diff=$((target - now))
@@ -121,6 +130,10 @@ jobs:
           fi
           echo "Shuru: $(TZ=Asia/Kolkata date '+%H:%M:%S') IST"
 
-      - name: Slot run (schedule)
-        if: github.event_name == 'schedule' && steps.wait.outputs.skip != 'true'
-        run: python main.py --mode send --slot ${{ steps.slot.outputs.slot }}
+      - name: Slot run - 3 जर्नल एक साथ, ड्राफ़्ट बनाओ + भेजो
+        if: steps.p.outputs.run_main == '1' && steps.wait.outputs.skip != 'true'
+        env:
+          SLOT: ${{ steps.p.outputs.slot }}
+          MODE: ${{ steps.p.outputs.mode }}
+          DRY: ${{ steps.p.outputs.dry }}
+        run: python main.py --mode "$MODE" ${SLOT:+--slot "$SLOT"} $DRY
