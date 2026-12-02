@@ -22,6 +22,7 @@ TAB_SUBJECTS = "Safe_Subject_Bank"
 TAB_RULES = "Hostinger_Safety_Rules"
 TAB_SLOTS = "Time_Slots_Schedule"
 TAB_TEST = "Test_Check"
+TAB_BOUNCE = "Bounce_Tracker"
 COL_EMAIL_CHECK = "Email_Check"
 
 JOURNALS = ("IJRPA", "IJARP", "PCR")
