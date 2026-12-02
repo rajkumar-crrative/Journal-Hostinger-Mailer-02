@@ -11,11 +11,19 @@ def load(book, journal: str, month: str | None = None) -> list[str]:
     """Active + सुरक्षित सब्जेक्ट, {MONTH} भरे हुए।"""
     month = month or config.month_label()
     out = []
-    for r in sheets.active_rows(book, config.TAB_SUBJECTS):
-        if str(r.get("Journal_Category", "")).strip().upper() != journal:
-            continue
-        subj = str(r.get("Safe_Subject_Template", "")).replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month).strip()
-        if subj and not safety.subject_problems(subj, journal):
+    tcol, acol = f"{journal}_Subject_Template", f"{journal}_Active"      # शीट का मौजूदा ढाँचा: हर जर्नल के अपने कॉलम
+    for r in sheets.records(book, config.TAB_SUBJECTS):
+        if tcol in r:                                                    # चौड़ा ढाँचा
+            if str(r.get(acol, "")).strip().lower() != "yes":
+                continue
+            raw = r.get(tcol, "")
+        else:                                                            # पुराना लंबा ढाँचा (Journal_Category / Safe_Subject_Template / Active)
+            if str(r.get("Journal_Category", "")).strip().upper() != journal \
+                    or str(r.get("Active", "")).strip().lower() != "yes":
+                continue
+            raw = r.get("Safe_Subject_Template", "")
+        subj = str(raw).replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month).strip()
+        if subj and subj not in out and not safety.subject_problems(subj, journal):
             out.append(subj)
     if not out:
         raise RuntimeError(f"{journal}: कोई सुरक्षित सब्जेक्ट नहीं मिला")
