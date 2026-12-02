@@ -1,6 +1,7 @@
 """Google Sheets (gspread) रैपर: पढ़ना, Pending उठाना, Status बैच-अपडेट, स्लॉट-प्लान।"""
 import json
 import os
+import re
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -90,15 +91,59 @@ def pending_emails(book, journal: str, limit: int, exclude: set | None = None) -
     return out
 
 
+STATUS_COLS = ("Status", "Batch_ID", "Sent_Time")
+_hdr_cache: dict = {}
+
+
+def ensure_status_columns(book) -> None:
+    """दोनों ईमेल-टैब में Status / Batch_ID / Sent_Time कॉलम न हों तो हेडर के नाम से जोड़ दो
+    (जैसे PCR_Emails में सिर्फ़ Email + Email_Check हैं)। dry-run में कुछ नहीं लिखता।"""
+    if config.DRY_RUN:
+        return
+    for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
+        ws = book.worksheet(tab)
+        head = [h.strip() for h in ws.row_values(1)]
+        missing = [n for n in STATUS_COLS if n not in head]
+        if not missing:
+            continue
+        start = len(head) + 1
+        need = start + len(missing) - 1
+        if need > getattr(ws, "col_count", need):
+            ws.add_cols(need - ws.col_count)
+        ws.batch_update([{"range": f"{col_letter(start + i)}1", "values": [[n]]} for i, n in enumerate(missing)])
+        _hdr_cache.pop(tab, None)
+
+
+def status_cols(book, tab: str) -> dict:
+    """Status/Batch_ID/Sent_Time के 0-आधारित स्थान — हेडर के नाम से (कॉलम की जगह बदले तब भी सही)।"""
+    if tab not in _hdr_cache:
+        head = [h.strip() for h in book.worksheet(tab).row_values(1)]
+        miss = [n for n in STATUS_COLS if n not in head]
+        if miss:
+            raise RuntimeError(f"{tab}: कॉलम नहीं मिले {miss}")
+        _hdr_cache[tab] = {n: head.index(n) for n in STATUS_COLS}
+    return _hdr_cache[tab]
+
+
 def update_status(book, journal: str, rows: list[int], status: str,
                   batch_id: str = "", sent_time: str = "") -> None:
-    """Status/Batch_ID/Sent_Time (B:D) एक ही API कॉल में।"""
+    """Status/Batch_ID/Sent_Time — हेडर के नाम से सही कॉलम में, एक ही API कॉल में।"""
     if not rows:
         return
     if config.DRY_RUN:                      # dry-run में शीट में कुछ नहीं लिखा जाता
         return
-    ws = book.worksheet(config.EMAIL_TAB_FOR[journal])
-    data = [{"range": f"B{r}:D{r}", "values": [[status, batch_id, sent_time]]} for r in rows]
+    tab = config.EMAIL_TAB_FOR[journal]
+    ws = book.worksheet(tab)
+    c = status_cols(book, tab)
+    L = {n: col_letter(c[n] + 1) for n in STATUS_COLS}
+    together = c["Batch_ID"] == c["Status"] + 1 and c["Sent_Time"] == c["Batch_ID"] + 1
+    data = []
+    for r in rows:
+        if together:
+            data.append({"range": f"{L['Status']}{r}:{L['Sent_Time']}{r}", "values": [[status, batch_id, sent_time]]})
+        else:
+            for n, v in zip(STATUS_COLS, (status, batch_id, sent_time)):
+                data.append({"range": f"{L[n]}{r}", "values": [[v]]})
     ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
@@ -107,10 +152,14 @@ def active_rows(book, tab: str) -> list[dict]:
 
 
 def _norm_slot(v) -> str:
+    """'14:00', '14:00:00', '2:00 PM' — सब 'HH:MM' (24-घंटे) बन जाते हैं।"""
     s = str(v).strip()
-    if ":" in s:
-        h, m = s.split(":")[:2]
-        return f"{int(h):02d}:{int(m):02d}"
+    m = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?$", s)
+    if m:
+        h, mi, ap = int(m.group(1)), int(m.group(2)), m.group(3)
+        if ap:
+            h = h % 12 + (12 if ap.lower() == "pm" else 0)
+        return f"{h:02d}:{mi:02d}"
     return s
 
 
