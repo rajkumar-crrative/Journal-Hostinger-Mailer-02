@@ -42,6 +42,7 @@ def run_verify(book) -> None:
 def run_test_check(book) -> None:
     """Test_Check की सभी eligible ईमेल (Test_Option != no, Status != Sent, Genuine) एक साथ BCC में।
     8 अकाउंट में से हर एक एक मेल भेजता है (अपने जर्नल का matter + subject), हर मेल के बीच 1 मिनट।
+    Test_Check वाली ईमेल सीधे TO में जाती हैं (BCC में नहीं)।
     पूरा होने पर सभी पंक्तियों में Status=Sent और Sent_At (IST)।"""
     from core import accounts, delivery, emailcheck, matter, safety, sheets, subjects
     try:
@@ -98,11 +99,11 @@ def run_test_check(book) -> None:
     for acc in accs:
         if acc.journal in skip:
             continue
-        if tried:
+        if tried and not config.DRY_RUN:
             time.sleep(config.TEST_GAP)                      # हर मेल के बीच 1 मिनट
         tried += 1
         subject = subjects.next_subject(book, acc.journal, month)
-        res = delivery.deliver(acc, recipients, subject, html_of[acc.journal], "send")
+        res = delivery.deliver(acc, recipients, subject, html_of[acc.journal], "send", to_recipients=True)   # test: ईमेल TO में
         flag = "OK  " if res.outcome == "done" else "FAIL"
         log(f"  {flag} {acc.journal} | {acc.email} | {len(recipients)} BCC | {subject} | {res.outcome} {res.note}")
         ok += res.outcome == "done"
@@ -210,6 +211,7 @@ def run_slot(book, a) -> None:
             bounce.run(book, log)
         except Exception as e:
             log(f"बाउंस-सफ़ाई त्रुटि (भेजना जारी): {e}")
+    sheets.ensure_status_columns(book)                       # PCR_Emails में Status/Batch_ID/Sent_Time न हों तो जोड़ो
     plan = sheets.slot_plan(book, slot)
     if not plan["active"]:
         log(f"स्लॉट {slot} Time_Slots_Schedule में Active नहीं — कुछ नहीं किया।")
