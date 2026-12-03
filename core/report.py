@@ -9,6 +9,7 @@ class Report:
         self.mode, self.slot, self.month = mode, slot, month
         self.stats = defaultdict(lambda: {"ok": 0, "fail": 0, "drafts": 0})
         self.notes: list[str] = []
+        self.errors = 0                       # गंभीर गलतियाँ (matter/subject/अकाउंट/थ्रेड) — रन लाल होगा
         self._lock = threading.Lock()
 
     def ok(self, journal, n=1, draft=False):
@@ -21,6 +22,11 @@ class Report:
             self.stats[journal]["fail"] += n
             if why:
                 self.notes.append(f"{journal}: {why}")
+
+    def error(self, journal, why):
+        with self._lock:
+            self.errors += 1
+        self.fail(journal, 0, why)
 
     def note(self, text):
         with self._lock:
