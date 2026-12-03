@@ -144,7 +144,36 @@ def update_status(book, journal: str, rows: list[int], status: str,
         else:
             for n, v in zip(STATUS_COLS, (status, batch_id, sent_time)):
                 data.append({"range": f"{L[n]}{r}", "values": [[v]]})
-    ws.batch_update(data, value_input_option="USER_ENTERED")
+    ws.batch_update(data, value_input_option="RAW")      # RAW: Sent_Time जैसा लिखा वैसा ही रहे (तारीख़ अपने-आप न बदले)
+
+
+def release_stuck(book) -> int:
+    """पिछला रन बीच में टूटा हो तो 'Sending' में अटकी पंक्तियाँ 'Check' कर दो (Pending नहीं — दोबारा मेल न जाए)।
+    एक समय में एक ही रन चलता है (workflow concurrency), इसलिए रन की शुरुआत में हर 'Sending' पुरानी ही है।"""
+    if config.DRY_RUN:
+        return 0
+    total = 0
+    for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
+        rows = [r["_row"] for r in records(book, tab) if str(r.get("Status", "")).strip().lower() == "sending"]
+        if rows:
+            L = col_letter(status_cols(book, tab)["Status"] + 1)
+            book.worksheet(tab).batch_update(
+                [{"range": f"{L}{r}", "values": [[config.ST_CHECK]]} for r in rows], value_input_option="RAW")
+            total += len(rows)
+    return total
+
+
+def slot_already_ran(book, slot: str) -> bool:
+    """आज इसी स्लॉट का कोई बैच (BATCH_<जर्नल>_<HHMM>_..) लिखा जा चुका हो तो True — टाइमर दो बार चले तो दोहराव न हो।"""
+    hhmm = slot.replace(":", "")
+    today = config.now_ist_dt().strftime("%Y-%m-%d")
+    for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
+        for r in records(book, tab):
+            parts = str(r.get("Batch_ID", "")).strip().split("_")
+            if len(parts) >= 3 and parts[0] == "BATCH" and parts[2] == hhmm \
+                    and str(r.get("Sent_Time", "")).strip().startswith(today):
+                return True
+    return False
 
 
 def active_rows(book, tab: str) -> list[dict]:
