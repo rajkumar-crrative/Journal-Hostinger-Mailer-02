@@ -9,7 +9,7 @@ try:
 except ImportError:
     pass
 
-VERSION = "2026-12-03-v3"            # लॉग में दिखता है: पता चलता है GitHub में कौन सा संस्करण है
+VERSION = "2026-12-03-v5"            # लॉग में दिखता है: पता चलता है GitHub में कौन सा संस्करण है
 
 SHEET_ID = os.getenv("SHEET_ID", "")
 SHEET_NAME = os.getenv("SHEET_NAME", "Hostinger_Email_Automation_System")
@@ -46,7 +46,8 @@ SLOT_ACCOUNTS = {
     "20:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editorial"},
 }
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Kolkata"))
-EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 (BCC)
+EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 ईमेल प्रति ड्राफ़्ट
+TO_PER_DRAFT = int(os.getenv("TO_PER_DRAFT", 10))   # इनमें से पहली 10 To में, बाक़ी (40) Bcc में। 0 = सब Bcc और To में भेजने वाला
 DRAFTS_PER_SLOT = int(os.getenv("DRAFTS_PER_SLOT", 5))   # Time_Slots_Schedule से बदल सकता है
 ALLOW_PARTIAL_DRAFT = os.getenv("ALLOW_PARTIAL_DRAFT", "0") == "1"
 DAILY_PER_ACCOUNT_MAX = int(os.getenv("DAILY_PER_ACCOUNT_MAX", 500))
