@@ -9,6 +9,8 @@
 import argparse
 import itertools
 import os
+import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -28,7 +30,175 @@ def parse():
     p.add_argument("--verify", action="store_true")
     p.add_argument("--test-check", action="store_true")
     p.add_argument("--bounce", action="store_true", help="सिर्फ़ बाउंस-सफ़ाई")
+    p.add_argument("--doctor", action="store_true", help="शीट और कोड का मिलान")
     return p.parse_args()
+
+
+
+# --------------------------------------------------------------------------- फ़ाइल-जाँच + doctor
+# हर core फ़ाइल में कौन से नाम होने चाहिए, और उसकी पहली पंक्ति में कौन सा शब्द। गलत/पुरानी/कॉपी हुई फ़ाइल यहीं पकड़ी जाती है।
+REQUIRED = {
+    "sheets": ["open_book", "records", "pending_emails", "update_status", "ensure_status_columns", "status_cols",
+               "slot_plan", "header_index", "col_letter", "active_rows"],
+    "accounts": ["load", "load_all", "for_slot", "Rotator"],
+    "subjects": ["load", "next_subject"],
+    "matter": ["load"],
+    "safety": ["subject_problems", "matter_problems", "matter_warnings", "body_problems", "chunk",
+               "within_daily_cap", "pause"],
+    "delivery": ["deliver", "Result"],
+    "draft_imap": ["build_message", "save_draft", "create_draft", "finalize_sent"],
+    "send_smtp": ["send", "SendError"],
+    "emailcheck": ["verify_all", "verify_tab", "classify"],
+    "richtext": ["cell_html", "rich_to_html"],
+    "report": ["Report"],
+    "bounce": ["run"],
+    "textutil": ["to_html", "html_to_text", "is_html"],
+}
+MARKER = {"matter": "Matter_Setup", "subjects": "Safe_Subject_Bank", "accounts": "Hostinger", "sheets": "gspread",
+          "safety": "सुरक्षा", "bounce": "बाउंस", "delivery": "डिलीवरी", "draft_imap": "IMAP"}
+
+
+def selfcheck_files() -> list[str]:
+    """गलत/पुरानी/आपस में बदली हुई core फ़ाइलें ढूँढो। खाली सूची = सब ठीक।"""
+    import importlib
+    bad = []
+    for mod, names in REQUIRED.items():
+        try:
+            m = importlib.import_module(f"core.{mod}")
+        except Exception as e:
+            bad.append(f"core/{mod}.py खुल नहीं रही: {e}")
+            continue
+        miss = [n for n in names if not hasattr(m, n)]
+        if miss:
+            bad.append(f"core/{mod}.py गलत/पुरानी फ़ाइल है — इसमें ये नहीं हैं: {', '.join(miss)}")
+        mk = MARKER.get(mod)
+        if mk and mk.lower() not in (m.__doc__ or "").lower():
+            bad.append(f"core/{mod}.py की पहली पंक्ति '{mk}' वाली नहीं है — शायद किसी और फ़ाइल की कॉपी है")
+    try:
+        mt = importlib.import_module("core.matter")
+        if hasattr(mt, "next_subject"):
+            bad.append("core/matter.py में subjects.py का कोड है (next_subject मिला) — यही 'matter की जगह subject' जाने का कारण बन सकता है")
+    except Exception:
+        pass
+    return bad
+
+
+def _text_of(html: str) -> str:
+    from core import textutil
+    return re.sub(r"\s+", " ", textutil.html_to_text(html)).strip()
+
+
+def run_doctor(book) -> int:
+    """शीट और कोड का मिलान: टैब, कॉलम, अकाउंट, secrets, subject, matter, ईमेल-गिनती। कुछ भेजता/लिखता नहीं।
+    लौटाता है: गंभीर गलतियों की संख्या (0 = सब ठीक)।"""
+    from core import accounts, matter, safety, sheets, subjects
+    errs, warns = [], []
+
+    def ok(m): log(f"  ✓ {m}")
+    def bad(m): errs.append(m); log(f"  ✗ {m}")
+    def warn(m): warns.append(m); log(f"  ⚠ {m}")
+
+    log(f"=== DOCTOR — सिस्टम संस्करण {config.VERSION} ===")
+    # 1) टैब और कॉलम
+    hard = {config.TAB_ARP_RPA: ["Email"], config.TAB_PCR: ["Email"],
+            config.TAB_ACCOUNTS: ["Journal_Category", "Hostinger_Email_ID", "Active"],
+            config.TAB_MATTER: ["Journal_Category", "Paste_Draft_Matter_Here"],
+            config.TAB_SUBJECTS: [f"{j}_{x}" for j in config.JOURNALS for x in ("Subject_Template", "Active")],
+            config.TAB_SLOTS: ["Slot_Time", "Active"],
+            config.TAB_TEST: ["To_Email", "Test_Option"]}
+    auto = {config.TAB_ARP_RPA: list(sheets.STATUS_COLS) + [config.COL_EMAIL_CHECK],
+            config.TAB_PCR: list(sheets.STATUS_COLS) + [config.COL_EMAIL_CHECK],
+            config.TAB_TEST: ["Status", "Sent_At", config.COL_EMAIL_CHECK]}
+    for tab, cols in hard.items():
+        try:
+            head = [h.strip() for h in book.worksheet(tab).row_values(1)]
+        except Exception:
+            bad(f"टैब '{tab}' शीट में नहीं मिला")
+            continue
+        miss = [c for c in cols if c not in head]
+        if miss:
+            bad(f"टैब '{tab}': कॉलम नहीं मिले {miss}")
+        else:
+            soft = [c for c in auto.get(tab, []) if c not in head]
+            ok(f"टैब '{tab}' ठीक" + (f" (ये कॉलम पहली बार चलने पर अपने-आप जुड़ेंगे: {soft})" if soft else ""))
+    try:
+        book.worksheet(config.TAB_BOUNCE)
+        ok(f"टैब '{config.TAB_BOUNCE}' मौजूद")
+    except Exception:
+        warn(f"टैब '{config.TAB_BOUNCE}' नहीं है — बाउंस सिर्फ़ Status में लिखे जाएँगे")
+
+    # 2) अकाउंट + secrets (स्लॉट-तालिका के 8 अकाउंट)
+    try:
+        rows = sheets.active_rows(book, config.TAB_ACCOUNTS)
+        for j in config.JOURNALS:
+            names = sorted({config.SLOT_ACCOUNTS[sl][j] for sl in config.SLOTS})
+            for n in names:
+                hit = [r for r in rows if str(r.get("Journal_Category", "")).strip().upper() == j
+                       and str(r.get("Hostinger_Email_ID", "")).split("@")[0].strip().lower() == n]
+                key = f"PASS_{j}_{n.upper()}"
+                if not hit:
+                    bad(f"{j}: अकाउंट '{n}@…' Hostinger_Accounts में Active नहीं है")
+                elif not os.getenv(key):
+                    bad(f"{j}: {n}@… का पासवर्ड GitHub Secret '{key}' में नहीं है")
+                else:
+                    ok(f"{j}: {hit[0]['Hostinger_Email_ID'].strip()} — शीट + secret दोनों ठीक")
+    except Exception as e:
+        bad(f"अकाउंट जाँच विफल: {e}")
+
+    # 3) subject + matter (बॉडी में matter ही जाए, subject नहीं)
+    month = config.month_label()
+    for j in config.JOURNALS:
+        try:
+            subj = subjects.load(book, j, month)
+            ok(f"{j}: {len(subj)} सुरक्षित subject, पहला = {subj[0][:60]!r}")
+        except Exception as e:
+            bad(f"{j}: subject — {e}")
+            subj = []
+        try:
+            html, hint = matter.load(book, j, month)
+            text = _text_of(html)
+            probs = safety.matter_problems(html, j) + safety.body_problems(html, subj)
+            mode = matter.MODE.get(j, "?")
+            if probs:
+                bad(f"{j}: matter — {probs}")
+            else:
+                ok(f"{j}: matter {len(text)} अक्षर ({ {'rich': 'रंगीन', 'html': 'HTML', 'plain': 'सादा'}.get(mode, mode) }) | शुरुआत: {text[:60]!r}")
+            if mode == "plain":
+                warn(f"{j}: रंगीन matter नहीं पढ़ पाया — सादा टेक्स्ट जाएगा (Sheets API/अनुमति देखो)")
+            for w in safety.matter_warnings(html):
+                warn(f"{j}: matter चेतावनी — {w}")
+        except Exception as e:
+            bad(f"{j}: matter — {e}")
+
+    # 4) भेजने लायक ईमेल (Genuine + Pending) और Test_Check
+    try:
+        for tab, need, label in ((config.TAB_ARP_RPA, 2 * config.DRAFTS_PER_SLOT * config.EMAILS_PER_DRAFT, "IJRPA+IJARP"),
+                                 (config.TAB_PCR, config.DRAFTS_PER_SLOT * config.EMAILS_PER_DRAFT, "PCR")):
+            recs = sheets.records(book, tab)
+            n = sum(1 for r in recs if str(r.get("Email", "")).strip()
+                    and str(r.get("Status", "")).strip().lower() in ("", "pending")
+                    and str(r.get(config.COL_EMAIL_CHECK, "")).strip().lower() == "genuine")
+            stuck = sum(1 for r in recs if str(r.get("Status", "")).strip().lower() == "sending")
+            (ok if n >= need else warn)(f"{tab}: Genuine+Pending = {n} (एक स्लॉट को {need} चाहिए — {label})")
+            if stuck:
+                warn(f"{tab}: {stuck} पंक्तियाँ 'Sending' में अटकी हैं — Sent फ़ोल्डर देखकर Status ठीक करो")
+        t = [r for r in sheets.records(book, config.TAB_TEST)
+             if str(r.get("To_Email", "")).strip() and str(r.get("Test_Option", "")).strip().lower() != "no"
+             and str(r.get(config.COL_EMAIL_CHECK, "")).strip().lower() != "invalid"]
+        (ok if t else bad)(f"Test_Check: {len(t)} ईमेल टेस्ट के लिए तैयार")
+    except Exception as e:
+        bad(f"ईमेल-गिनती जाँच विफल: {e}")
+
+    # 5) स्लॉट-समय शीट में
+    try:
+        have = {sheets._norm_slot(r.get("Slot_Time", "")) for r in sheets.records(book, config.TAB_SLOTS)}
+        miss = [x for x in config.SLOTS if x not in have]
+        (warn if miss else ok)(f"Time_Slots_Schedule: " + (f"{miss} शीट में नहीं हैं — डिफ़ॉल्ट {config.DRAFTS_PER_SLOT}-{config.DRAFTS_PER_SLOT}-{config.DRAFTS_PER_SLOT} ड्राफ़्ट चलेंगे" if miss else "चारों स्लॉट मौजूद"))
+    except Exception as e:
+        warn(f"Time_Slots_Schedule पढ़ नहीं पाया: {e}")
+
+    log(f"=== DOCTOR नतीजा: {len(errs)} गंभीर गलती, {len(warns)} चेतावनी ===")
+    return len(errs)
 
 
 # --------------------------------------------------------------------------- verify
@@ -40,72 +210,71 @@ def run_verify(book) -> None:
 
 # --------------------------------------------------------------------------- test
 def run_test_check(book) -> None:
-    """Test_Check की सभी eligible ईमेल (Test_Option != no, Status != Sent, Genuine) एक साथ BCC में।
+    """Test_Check: Test_Option != no वाली सभी ईमेल पर टेस्ट मेल — ईमेल सीधे TO में (BCC में नहीं)।
     8 अकाउंट में से हर एक एक मेल भेजता है (अपने जर्नल का matter + subject), हर मेल के बीच 1 मिनट।
-    Test_Check वाली ईमेल सीधे TO में जाती हैं (BCC में नहीं)।
-    पूरा होने पर सभी पंक्तियों में Status=Sent और Sent_At (IST)।"""
+    Status (Sent/Partial) और Sent_At सिर्फ़ रिकॉर्ड के लिए लिखे जाते हैं — दोबारा चलाने पर हर बार फिर भेजता है।
+    कुछ भी न गया/कोई जर्नल छूटा तो रन लाल (fail) होगा, चुपचाप हरा नहीं।"""
     from core import accounts, delivery, emailcheck, matter, safety, sheets, subjects
     try:
         ws = book.worksheet(config.TAB_TEST)
     except Exception:
-        log(f"'{config.TAB_TEST}' टैब नहीं मिला — टेस्ट छोड़ा।")
-        return
-    log(f"[Email_Check] Test_Check: " + str(emailcheck.verify_tab(
+        sys.exit(f"'{config.TAB_TEST}' टैब शीट में नहीं मिला — टेस्ट नहीं हो सकता।")
+    log("[Email_Check] Test_Check: " + str(emailcheck.verify_tab(
         book, config.TAB_TEST, set(), pharma_check=False, email_col="To_Email")))
     month = config.month_label()
 
-    import re as _re
     rows, recipients, seen = [], [], set()
     allrows = sheets.records(book, config.TAB_TEST)
     log(f"Test_Check: शीट में {len(allrows)} पंक्तियाँ पढ़ीं")
     for r in allrows:
         cell = str(r.get("To_Email", "")).strip()
         opt = str(r.get("Test_Option", "")).strip().lower()
-        st = str(r.get("Status", "")).strip().lower()
         chk = str(r.get(config.COL_EMAIL_CHECK, "")).strip().lower()
         if not cell:
             continue
         if opt == "no":
             log(f"  पंक्ति {r['_row']}: Test_Option=no — छोड़ा"); continue
-        if st == "sent":
-            log(f"  पंक्ति {r['_row']}: पहले से Sent — छोड़ा"); continue
-        if chk != "genuine":
-            log(f"  पंक्ति {r['_row']}: {cell} Email_Check={chk or 'खाली'} — छोड़ा"); continue
+        if chk == "invalid":
+            log(f"  पंक्ति {r['_row']}: {cell} Email_Check=Invalid — छोड़ा"); continue
         rows.append(r["_row"])
-        for to in _re.split(r"[,;\s]+", cell):           # एक सेल में कई ईमेल हों तो भी
+        for to in re.split(r"[,;\s]+", cell):            # एक सेल में कई ईमेल हों तो भी
             if to and to.lower() not in seen:
                 seen.add(to.lower())
                 recipients.append(to)
-                log(f"  पंक्ति {r['_row']}: {to} ✓ BCC में जुड़ी")
+                log(f"  पंक्ति {r['_row']}: {to} ✓ TO में जुड़ी")
     recipients = recipients[: config.EMAILS_PER_DRAFT]
     if not recipients:
-        log("Test_Check: भेजने के लिए कोई ईमेल नहीं।")
-        return
-    log(f"Test_Check: {len(recipients)} ईमेल एक साथ BCC में, हर अकाउंट से 1 मेल।")
+        sys.exit("Test_Check: भेजने के लिए कोई ईमेल नहीं — To_Email कॉलम और Test_Option देखो।")
+    log(f"Test_Check: {len(recipients)} ईमेल एक साथ TO में, हर अकाउंट से 1 मेल।")
 
     accs = accounts.load_all(book)
-    html_of, skip = {}, {}
+    html_of, subj_of, skip = {}, {}, {}
     for j in config.JOURNALS:
         try:
+            sl = subjects.load(book, j, month)
             html, _ = matter.load(book, j, month)
-            if (bad := safety.matter_problems(html, j)):
+            if (bad := safety.matter_problems(html, j) + safety.body_problems(html, sl)):
                 raise RuntimeError(f"matter अस्वीकृत: {bad}")
-            html_of[j] = html
+            html_of[j], subj_of[j] = html, sl
         except Exception as e:
             skip[j] = str(e)
-            log(f"{j}: {e} — इस जर्नल के अकाउंट से मेल छोड़े जाएँगे")
+            log(f"✗ {j}: {e} — इस जर्नल के अकाउंट से मेल छोड़े जाएँगे")
 
-    ok, tried = 0, 0
+    ok, tried, cyc = 0, 0, {}
     for acc in accs:
         if acc.journal in skip:
             continue
         if tried and not config.DRY_RUN:
             time.sleep(config.TEST_GAP)                      # हर मेल के बीच 1 मिनट
         tried += 1
-        subject = subjects.next_subject(book, acc.journal, month)
+        lst = subj_of[acc.journal]
+        cyc.setdefault(acc.journal, itertools.cycle(lst))
+        subject = next(cyc[acc.journal])
+        text = _text_of(html_of[acc.journal])
         res = delivery.deliver(acc, recipients, subject, html_of[acc.journal], "send", to_recipients=True)   # test: ईमेल TO में
         flag = "OK  " if res.outcome == "done" else "FAIL"
-        log(f"  {flag} {acc.journal} | {acc.email} | {len(recipients)} BCC | {subject} | {res.outcome} {res.note}")
+        log(f"  {flag} {acc.journal} | {acc.email} | {len(recipients)} TO | विषय: {subject}")
+        log(f"        बॉडी ({len(text)} अक्षर): {text[:70]!r} | नतीजा: {res.outcome} {res.note}")
         ok += res.outcome == "done"
     status = "Sent" if ok == len(accs) else "Partial"
     stamp = config.now_ist()
@@ -115,6 +284,9 @@ def run_test_check(book) -> None:
             L = sheets.col_letter(col + 1)
             ws.batch_update([{"range": f"{L}{r}", "values": [[val]]} for r in rows])
     log(f"Test_Check: {ok}/{len(accs)} मेल गए → {len(rows)} पंक्तियों में Status={status} @ {stamp} IST")
+    if ok != len(accs):
+        sys.exit(f"Test_Check अधूरा: {ok}/{len(accs)} मेल गए"
+                 + (f"; छूटे जर्नल: {', '.join(skip)}" if skip else "") + " — ऊपर का लॉग देखो।")
 
 
 # --------------------------------------------------------------------------- slot run
@@ -197,7 +369,7 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
             if n < len(groups):
                 safety.pause("batch")                        # अगले ड्राफ़्ट से पहले 2-4 मिनट
     except Exception as e:
-        report.fail(journal, 0, f"{journal} थ्रेड एरर: {e}")
+        report.error(journal, f"{journal} थ्रेड एरर: {e}")
 
 
 def run_slot(book, a) -> None:
@@ -230,16 +402,21 @@ def run_slot(book, a) -> None:
             report.note(f"{j}: पूरे 50 Genuine Pending ईमेल नहीं मिले")
             continue
         try:
+            sl = subjects.load(book, j, month)
             html, _ = matter.load(book, j, month)
-            if (bad := safety.matter_problems(html, j)):
+            if (bad := safety.matter_problems(html, j) + safety.body_problems(html, sl)):
                 raise RuntimeError(f"matter अस्वीकृत: {bad}")
             for w in safety.matter_warnings(html):
                 report.note(f"{j} matter चेतावनी: {w}")
-            jobs.append((j, groups, html, subjects.load(book, j, month), accounts.for_slot(book, j, slot)))
+            text = _text_of(html)
+            log(f"  {j}: बॉडी = matter ({len(text)} अक्षर) {text[:60]!r} | subject-नमूना = {sl[0][:60]!r}")
+            jobs.append((j, groups, html, sl, accounts.for_slot(book, j, slot)))
         except Exception as e:
-            report.fail(j, 0, str(e))
+            report.error(j, str(e))
     if not jobs:
         report.emit()
+        if report.errors:
+            sys.exit(1)
         return
 
     log(f"स्लॉट {slot} | मोड={a.mode} | जर्नल: " + ", ".join(f"{j}={len(g)} ड्राफ़्ट" for j, g, *_ in jobs))
@@ -251,6 +428,8 @@ def run_slot(book, a) -> None:
         for f in futs:
             f.result()
     report.emit()
+    if report.errors:
+        sys.exit(1)
 
 
 def main():
@@ -258,9 +437,17 @@ def main():
     if a.dry_run:
         os.environ["DRY_RUN"] = "1"
         config.DRY_RUN = True
+    log(f"Hostinger Mailer — संस्करण {config.VERSION}")
+    problems = selfcheck_files()
+    if problems:
+        for p in problems:
+            log(f"✗ {p}")
+        sys.exit("फ़ाइलें गलत/पुरानी हैं — ऊपर की ✗ पंक्तियों वाली फ़ाइलें बदलो, फिर चलाओ।")
     from core import sheets
     book = sheets.open_book()
-    if a.verify:
+    if a.doctor:
+        sys.exit(1 if run_doctor(book) else 0)
+    elif a.verify:
         run_verify(book)
     elif a.test_check:
         run_test_check(book)
