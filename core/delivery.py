@@ -17,14 +17,15 @@ class Result:
     msg: object = None
 
 
-def deliver(acc, recipients: list[str], subject: str, html: str, mode: str) -> Result:
+def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
+            to_recipients: bool = False) -> Result:
     if config.DRY_RUN:
         return Result("done", note="dry-run: कुछ नहीं बनाया/भेजा")
-    msg = draft_imap.build_message(acc.email, recipients, subject, html)
+    msg = draft_imap.build_message(acc.email, recipients, subject, html, to_recipients)
 
     if mode == "draft":                                   # सिर्फ़ ड्राफ़्ट, भेजना नहीं
         try:
-            draft_imap.create_draft(acc, recipients, subject, html)
+            draft_imap.create_draft(acc, recipients, subject, html, to_recipients)
             return Result("done", msg=msg)
         except Exception as e:
             return Result("revert", note=f"ड्राफ़्ट सेव विफल: {e}")
