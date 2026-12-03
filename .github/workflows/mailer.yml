@@ -2,7 +2,7 @@ name: Journal Hostinger Mailer
 
 on:
   # GitHub schedule late chalta hai, isliye har slot se ~35 minute PEHLE shuru:
-  # tayyari (install + Email_Check) -> phir ghadi (IST) dekhkar theek slot-time par mail.
+  # tayyari (Doctor + Email_Check) -> phir ghadi (IST) dekhkar theek slot-time par mail.
   # IST -> UTC (5:30 ghante peeche)
   schedule:
     - cron: "55 7 * * *"    # 13:25 IST shuru -> 14:00 par bhejega
@@ -11,21 +11,21 @@ on:
     - cron: "55 13 * * *"   # 19:25 IST shuru -> 20:00 par bhejega
   workflow_dispatch:
     inputs:
-      mode:
-        description: "send = ड्राफ़्ट बनाकर भेजो | draft = सिर्फ़ ड्राफ़्ट"
-        default: "send"
-      slot:
-        description: "14:00 / 16:00 / 18:00 / 20:00 (खाली = अपने-आप)"
-        default: ""
-      dry_run:
-        description: "1 = मुख्य रन सिर्फ़ टेस्ट (कुछ नहीं बनेगा/भेजेगा/लिखेगा)"
-        default: "1"
       run_test:
-        description: "1 = Test_Check के 8 मेल भी भेजो (असली मेल जाते हैं)"
-        default: "0"
-      run_main:
-        description: "1 = मुख्य स्लॉट रन भी चलाओ"
+        description: "1 = MAIL CHECK: Test_Check wali apni email par 8 test mail (asli mail jaate hain, dry_run ka asar nahi)"
         default: "1"
+      run_main:
+        description: "1 = asli slot run (3 journal x 5 draft x 50 email). Pehle 0 rakho"
+        default: "0"
+      dry_run:
+        description: "sirf slot run ke liye: 1 = kuch nahi bhejega/likhega (rehearsal), 0 = asli mail"
+        default: "1"
+      slot:
+        description: "14:00 / 16:00 / 18:00 / 20:00 (khali = apne-aap)"
+        default: ""
+      mode:
+        description: "send = draft banakar bhejo | draft = sirf draft"
+        default: "send"
 
 concurrency:
   group: hostinger-mailer
@@ -47,6 +47,7 @@ jobs:
       PASS_IJARP_EDITOR: ${{ secrets.PASS_IJARP_EDITOR }}
       PASS_PCR_EDITOR: ${{ secrets.PASS_PCR_EDITOR }}
       PASS_PCR_EDITORIAL: ${{ secrets.PASS_PCR_EDITORIAL }}
+      BOUNCE_CLEAN: ${{ vars.BOUNCE_CLEAN }}
     steps:
       - uses: actions/checkout@v4
 
@@ -88,25 +89,28 @@ jobs:
             esac
             MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; WAIT="1"
           else
-            SLOT="$IN_SLOT"; MODE="${IN_MODE:-send}"; RUN_MAIN="${IN_MAIN:-1}"; RUN_TEST="${IN_TEST:-0}"; WAIT="0"
-            if [ "$IN_DRY" = "1" ]; then DRY="--dry-run"; else DRY=""; fi
+            SLOT="$IN_SLOT"; MODE="${IN_MODE:-send}"; RUN_MAIN="${IN_MAIN:-0}"; RUN_TEST="${IN_TEST:-1}"; WAIT="0"
+            if [ "$IN_DRY" = "0" ]; then DRY=""; else DRY="--dry-run"; fi
           fi
           case "$MODE" in send|draft) ;; *) echo "mode sirf send ya draft"; exit 1 ;; esac
           if [ -n "$SLOT" ]; then
             case "$SLOT" in 14:00|16:00|18:00|20:00) ;; *) echo "slot galat: $SLOT"; exit 1 ;; esac
           fi
-          echo "event=$EVENT slot=${SLOT:-auto} mode=$MODE dry=${DRY:-NO} run_main=$RUN_MAIN run_test=$RUN_TEST"
+          echo "event=$EVENT slot=${SLOT:-auto} mode=$MODE slot-run-dry=${DRY:-NO(asli)} run_main=$RUN_MAIN run_test=$RUN_TEST"
           {
             echo "slot=$SLOT"; echo "mode=$MODE"; echo "dry=$DRY"
             echo "run_main=$RUN_MAIN"; echo "run_test=$RUN_TEST"; echo "wait=$WAIT"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Email_Check - ईमेल सत्यापन (Genuine / Invalid)
-        run: python main.py --verify ${{ steps.p.outputs.dry }}
+      - name: Doctor - sheet aur code ka milan (kuch bhejta nahi)
+        run: python main.py --doctor
 
-      - name: Test_Check - 8 अकाउंट से 8 मेल, 1 मिनट के अंतर पर (सिर्फ़ हाथ से रन पर)
+      - name: Email_Check - ईमेल सत्यापन (Genuine / Invalid)
+        run: python main.py --verify
+
+      - name: Test_Check - MAIL CHECK, 8 अकाउंट से 8 मेल अपनी ईमेल पर (TO में)
         if: steps.p.outputs.run_test == '1'
-        run: python main.py --test-check ${{ steps.p.outputs.dry }}
+        run: python main.py --test-check
 
       - name: Slot-time ka intezaar (sirf schedule par, IST)
         id: wait
@@ -130,7 +134,7 @@ jobs:
           fi
           echo "Shuru: $(TZ=Asia/Kolkata date '+%H:%M:%S') IST"
 
-      - name: Slot run - 3 जर्नल एक साथ, ड्राफ़्ट बनाओ + भेजो
+      - name: Slot run - 3 जर्नल एक साथ, 5-5 ड्राफ़्ट (50 ईमेल) बनाओ + भेजो
         if: steps.p.outputs.run_main == '1' && steps.wait.outputs.skip != 'true'
         env:
           SLOT: ${{ steps.p.outputs.slot }}
