@@ -9,6 +9,8 @@ try:
 except ImportError:
     pass
 
+VERSION = "2026-12-03-v3"            # लॉग में दिखता है: पता चलता है GitHub में कौन सा संस्करण है
+
 SHEET_ID = os.getenv("SHEET_ID", "")
 SHEET_NAME = os.getenv("SHEET_NAME", "Hostinger_Email_Automation_System")
 CREDENTIALS_FILE = os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")
