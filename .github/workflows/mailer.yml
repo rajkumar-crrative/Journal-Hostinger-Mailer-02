@@ -1,14 +1,14 @@
 name: Journal Hostinger Mailer
 
 on:
-  # GitHub schedule late chalta hai, isliye har slot se ~35 minute PEHLE shuru:
-  # tayyari (Doctor + Email_Check) -> phir ghadi (IST) dekhkar theek slot-time par mail.
-  # IST -> UTC (5:30 ghante peeche)
+  # Timer: har slot ke time par (IST -> UTC, 5:30 ghante peeche). GitHub kabhi-kabhi 5-20 minute late chalata hai;
+  # code 60 minute tak ki deri sambhal leta hai, aur ek slot aaj do baar nahi chalta.
+  # (Pakke time ke liye cron-job.org se bhi isi workflow ko chala sakte ho: inputs auto=1 aur slot=14:00 ...)
   schedule:
-    - cron: "55 7 * * *"    # 13:25 IST shuru -> 14:00 par bhejega
-    - cron: "55 9 * * *"    # 15:25 IST shuru -> 16:00 par bhejega
-    - cron: "55 11 * * *"   # 17:25 IST shuru -> 18:00 par bhejega
-    - cron: "55 13 * * *"   # 19:25 IST shuru -> 20:00 par bhejega
+    - cron: "30 8 * * *"     # 14:00 IST
+    - cron: "30 10 * * *"    # 16:00 IST
+    - cron: "30 12 * * *"    # 18:00 IST
+    - cron: "30 14 * * *"    # 20:00 IST
   workflow_dispatch:
     inputs:
       run_test:
@@ -26,6 +26,9 @@ on:
       mode:
         description: "send = draft banakar bhejo | draft = sirf draft"
         default: "send"
+      auto:
+        description: "sirf cron-job.org ke liye: 1 = timer wala asli run (slot bharna zaroori)"
+        default: "0"
 
 concurrency:
   group: hostinger-mailer
@@ -34,7 +37,7 @@ concurrency:
 jobs:
   send-emails:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       TZ_NAME: Asia/Kolkata
       SHEET_ID: ${{ secrets.SHEET_ID }}
@@ -78,32 +81,41 @@ jobs:
           IN_DRY: ${{ inputs.dry_run }}
           IN_TEST: ${{ inputs.run_test }}
           IN_MAIN: ${{ inputs.run_main }}
+          IN_AUTO: ${{ inputs.auto }}
         run: |
+          AUTO="0"
           if [ "$EVENT" = "schedule" ]; then
             case "$CRON" in
-              "55 7 * * *")  SLOT="14:00" ;;
-              "55 9 * * *")  SLOT="16:00" ;;
-              "55 11 * * *") SLOT="18:00" ;;
-              "55 13 * * *") SLOT="20:00" ;;
+              "30 8 * * *")  SLOT="14:00" ;;
+              "30 10 * * *") SLOT="16:00" ;;
+              "30 12 * * *") SLOT="18:00" ;;
+              "30 14 * * *") SLOT="20:00" ;;
               *) echo "Anjaan schedule: $CRON"; exit 1 ;;
             esac
-            MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; WAIT="1"
+            MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; AUTO="1"
+          elif [ "$IN_AUTO" = "1" ]; then
+            SLOT="$IN_SLOT"; MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; AUTO="1"
+            if [ -z "$SLOT" ]; then echo "auto=1 me slot bharna zaroori hai"; exit 1; fi
           else
-            SLOT="$IN_SLOT"; MODE="${IN_MODE:-send}"; RUN_MAIN="${IN_MAIN:-0}"; RUN_TEST="${IN_TEST:-1}"; WAIT="0"
+            SLOT="$IN_SLOT"; MODE="${IN_MODE:-send}"; RUN_MAIN="${IN_MAIN:-0}"; RUN_TEST="${IN_TEST:-1}"
             if [ "$IN_DRY" = "0" ]; then DRY=""; else DRY="--dry-run"; fi
           fi
           case "$MODE" in send|draft) ;; *) echo "mode sirf send ya draft"; exit 1 ;; esac
           if [ -n "$SLOT" ]; then
             case "$SLOT" in 14:00|16:00|18:00|20:00) ;; *) echo "slot galat: $SLOT"; exit 1 ;; esac
           fi
-          echo "event=$EVENT slot=${SLOT:-auto} mode=$MODE slot-run-dry=${DRY:-NO(asli)} run_main=$RUN_MAIN run_test=$RUN_TEST"
+          # Doctor: sirf slot-run me us slot ke accounts; test-check me sabhi 8 accounts ki login-jaanch
+          DOC=""
+          if [ "$RUN_TEST" != "1" ] && [ -n "$SLOT" ]; then DOC="--slot $SLOT"; fi
+          echo "event=$EVENT slot=${SLOT:-auto} mode=$MODE slot-run-dry=${DRY:-NO(asli)} run_main=$RUN_MAIN run_test=$RUN_TEST auto=$AUTO"
           {
-            echo "slot=$SLOT"; echo "mode=$MODE"; echo "dry=$DRY"
-            echo "run_main=$RUN_MAIN"; echo "run_test=$RUN_TEST"; echo "wait=$WAIT"
+            echo "slot=$SLOT"; echo "mode=$MODE"; echo "dry=$DRY"; echo "doc=$DOC"
+            echo "run_main=$RUN_MAIN"; echo "run_test=$RUN_TEST"
+            if [ "$AUTO" = "1" ]; then echo "auto=--auto"; else echo "auto="; fi
           } >> "$GITHUB_OUTPUT"
 
-      - name: Doctor - sheet aur code ka milan (kuch bhejta nahi)
-        run: python main.py --doctor
+      - name: Doctor - sheet, code aur Hostinger login ka milan (kuch bhejta nahi)
+        run: python main.py --doctor ${{ steps.p.outputs.doc }}
 
       - name: Email_Check - ईमेल सत्यापन (Genuine / Invalid)
         run: python main.py --verify
@@ -112,32 +124,11 @@ jobs:
         if: steps.p.outputs.run_test == '1'
         run: python main.py --test-check
 
-      - name: Slot-time ka intezaar (sirf schedule par, IST)
-        id: wait
-        if: steps.p.outputs.wait == '1'
-        env:
-          SLOT: ${{ steps.p.outputs.slot }}
-        run: |
-          target=$(TZ=Asia/Kolkata date -d "today $SLOT" +%s)
-          now=$(date +%s)
-          diff=$((target - now))
-          echo "Abhi IST: $(TZ=Asia/Kolkata date '+%H:%M:%S') | Slot: $SLOT | fark: ${diff}s"
-          if [ "$diff" -gt 0 ]; then
-            echo "Ruk raha hoon, ${diff} second baad theek $SLOT IST par shuru hoga"
-            sleep "$diff"
-          elif [ "$diff" -lt -3600 ]; then
-            echo "Slot se 60 minute se zyada late — galat time par mail nahi bhejunga, skip."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          else
-            echo "Slot-time nikal chuka ($((-diff))s late) — turant shuru."
-          fi
-          echo "Shuru: $(TZ=Asia/Kolkata date '+%H:%M:%S') IST"
-
       - name: Slot run - 3 जर्नल एक साथ, 5-5 ड्राफ़्ट (50 ईमेल) बनाओ + भेजो
-        if: steps.p.outputs.run_main == '1' && steps.wait.outputs.skip != 'true'
+        if: steps.p.outputs.run_main == '1'
         env:
           SLOT: ${{ steps.p.outputs.slot }}
           MODE: ${{ steps.p.outputs.mode }}
           DRY: ${{ steps.p.outputs.dry }}
-        run: python main.py --mode "$MODE" ${SLOT:+--slot "$SLOT"} $DRY
+          AUTOF: ${{ steps.p.outputs.auto }}
+        run: python main.py --mode "$MODE" ${SLOT:+--slot "$SLOT"} $DRY $AUTOF
