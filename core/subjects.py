@@ -8,25 +8,45 @@ _cycles: dict[str, itertools.cycle] = {}
 
 
 def load(book, journal: str, month: str | None = None) -> list[str]:
-    """Active + सुरक्षित सब्जेक्ट, {MONTH} भरे हुए।"""
+    """Active + सुरक्षित सब्जेक्ट, {MONTH} भरे हुए। न मिलें तो गलती में साफ़ कारण।"""
+    from collections import Counter
     month = month or config.month_label()
-    out = []
-    tcol, acol = f"{journal}_Subject_Template", f"{journal}_Active"      # शीट का मौजूदा ढाँचा: हर जर्नल के अपने कॉलम
-    for r in sheets.records(book, config.TAB_SUBJECTS):
-        if tcol in r:                                                    # चौड़ा ढाँचा
-            if str(r.get(acol, "")).strip().lower() != "yes":
+    recs = sheets.records(book, config.TAB_SUBJECTS)
+    tcol, acol = f"{journal}_Subject_Template", f"{journal}_Active"      # चौड़ा ढाँचा: हर जर्नल के अपने कॉलम
+    cols = {k for r in recs for k in r if k != "_row"}
+    if tcol in cols:
+        layout = "wide"
+    elif {"Journal_Category", "Safe_Subject_Template"} <= cols:           # पुराना लंबा ढाँचा
+        layout = "long"
+    else:
+        raise RuntimeError(f"{journal}: टैब '{config.TAB_SUBJECTS}' में कॉलम '{tcol}' (या Journal_Category + "
+                           f"Safe_Subject_Template) नहीं मिला। मिले कॉलम: {sorted(cols) or 'टैब खाली है'}")
+    out, total, off, reasons, example = [], 0, 0, Counter(), ""
+    for r in recs:
+        if layout == "wide":
+            raw, act = r.get(tcol, ""), str(r.get(acol, "")).strip().lower()
+        else:
+            if str(r.get("Journal_Category", "")).strip().upper() != journal:
                 continue
-            raw = r.get(tcol, "")
-        else:                                                            # पुराना लंबा ढाँचा (Journal_Category / Safe_Subject_Template / Active)
-            if str(r.get("Journal_Category", "")).strip().upper() != journal \
-                    or str(r.get("Active", "")).strip().lower() != "yes":
-                continue
-            raw = r.get("Safe_Subject_Template", "")
+            raw, act = r.get("Safe_Subject_Template", ""), str(r.get("Active", "")).strip().lower()
         subj = str(raw).replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month).strip()
-        if subj and subj not in out and not safety.subject_problems(subj, journal):
+        if not subj:
+            continue
+        total += 1
+        if act not in ("", "yes"):                                        # खाली Active = चालू; No/बंद = छोड़ो
+            off += 1
+            continue
+        probs = safety.subject_problems(subj, journal)
+        if probs:
+            reasons.update(probs)
+            example = example or f"{subj[:50]!r} → {probs}"
+            continue
+        if subj not in out:
             out.append(subj)
     if not out:
-        raise RuntimeError(f"{journal}: कोई सुरक्षित सब्जेक्ट नहीं मिला")
+        raise RuntimeError(f"{journal}: कोई सुरक्षित subject नहीं — कुल {total}, बंद(Active≠Yes) {off}, "
+                           f"नकारे गए {sum(reasons.values())} {dict(reasons)}"
+                           + (f"; उदाहरण: {example}" if example else ""))
     return out
 
 
