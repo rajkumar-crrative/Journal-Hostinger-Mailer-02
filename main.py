@@ -2,8 +2,8 @@
 उपयोग:
   python main.py --verify                          # Email_Check (Genuine/Invalid) भरो
   python main.py --test-check                      # Test_Check: 8 अकाउंट से 8 मेल, 1 मिनट के अंतर पर
-  python main.py --mode send --slot 14:00          # स्लॉट रन: 3 जर्नल एक साथ, ड्राफ़्ट बनाओ + भेजो
-  python main.py --mode draft --slot 14:00         # सिर्फ़ ड्राफ़्ट बनाओ (भेजो नहीं)
+  python main.py --mode send --slot 06:00          # स्लॉट रन: 3 जर्नल एक साथ, ड्राफ़्ट बनाओ + भेजो
+  python main.py --mode draft --slot 06:00         # सिर्फ़ ड्राफ़्ट बनाओ (भेजो नहीं)
   (किसी में भी --dry-run: कुछ नहीं बनता/भेजा जाता, शीट में कुछ नहीं लिखा जाता)
 """
 import argparse
@@ -154,11 +154,7 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
         book = book_factory()
         if slot_idx is None:
             slot_idx = config.SLOTS.index(slot) if slot in config.SLOTS else 0
-        want = config.SLOT_ACCOUNTS[slot_idx % len(config.SLOT_ACCOUNTS)][journal].lower()    # तालिका: इस स्लॉट पर इस जर्नल का अकाउंट
-        names = [a.email.split("@")[0].strip().lower() for a in accs]
-        if want not in names:
-            raise RuntimeError(f"स्लॉट {slot}: {journal} का अकाउंट '{want}@…' Hostinger_Accounts के Active अकाउंट में नहीं मिला (मिले: {names})")
-        primary = names.index(want)
+        primary = slot_idx % len(accs)      # इस स्लॉट का अकाउंट: 09→पहला, 12→दूसरा, 15→तीसरा, 18→फिर पहला
         rot = accounts.Rotator(accs, primary)
         log(f"  {journal}: स्लॉट {slot} का अकाउंट = {accs[primary].email} (सारे ड्राफ़्ट इसी से)")
         subj = itertools.cycle(subj_list)
@@ -217,27 +213,19 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
 def run_slot(book, a) -> None:
     from core import accounts, delivery, matter, report as rep, safety, sheets, subjects
     sheet_slots = sheets.slot_list(book)
-    slot = (a.slot or "").strip()
-    if slot and ":" in slot:                                 # "8:00" → "08:00"
-        h, m = slot.split(":", 1)
-        slot = f"{int(h):02d}:{int(m):02d}"
-    if not slot:                                             # खाली = अभी के समय के सबसे पास वाला 06/08/10/12 स्लॉट (शीट के समय नहीं)
-        slot = config.current_slot()
-        log(f"स्लॉट खाली था — अभी का समय {config.now_ist_dt().strftime('%H:%M')} → स्लॉट {slot} चुना")
-    if slot in config.SLOTS:                                 # हमारे तय समय (Variable SLOT_TIMES / डिफ़ॉल्ट): क्रम यहीं से, शीट के पुराने समय से नहीं
-        slot_idx = config.SLOTS.index(slot)
-    elif slot in sheet_slots:
+    config.SLOTS = tuple(sheet_slots)                        # स्लॉट शीट (Time_Slots_Schedule) से तय
+    slot = a.slot or config.current_slot()
+    if slot in sheet_slots:
         slot_idx = sheet_slots.index(slot)
     elif slot in config.DEFAULT_SLOTS and len(sheet_slots) == len(config.DEFAULT_SLOTS):
         slot_idx = config.DEFAULT_SLOTS.index(slot)          # 06/08/10/12 → शीट के 1/2/3/4 वाले स्लॉट का क्रम
         log(f"स्लॉट {slot} शीट के समयों ({', '.join(sheet_slots)}) में नहीं — क्रम {slot_idx + 1} वाली पंक्ति ली")
     else:
-        mins = lambda s: int(s.split(':')[0]) * 60 + int(s.split(':')[1][:2])
+        mins = lambda s: int(s[:2]) * 60 + int(s[3:5])
         slot_idx = min(range(len(sheet_slots)), key=lambda i: abs(mins(sheet_slots[i]) - mins(slot)))
         log(f"स्लॉट {slot} शीट में नहीं — सबसे नज़दीकी {sheet_slots[slot_idx]} का क्रम लिया")
     month = config.month_label()
     report = rep.Report(a.mode, slot, month)
-    sheets.ensure_status_columns(book)                       # PCR_Emails में Status/Batch_ID/Sent_Time न हों तो जोड़ो
     if config.BOUNCE_CLEAN:                                  # खराब ईमेल पहले हटाओ, फिर नई चुनो
         try:                                                 # कोई भी गड़बड़ हो (फ़ाइल न मिले तब भी) तो मुख्य काम नहीं रुकता
             from core import bounce
