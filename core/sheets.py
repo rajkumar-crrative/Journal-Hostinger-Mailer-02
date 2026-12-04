@@ -19,7 +19,34 @@ def get_client():
         creds = Credentials.from_service_account_file(config.CREDENTIALS_FILE, scopes=SCOPES)
     else:
         raise FileNotFoundError("credentials.json या GOOGLE_CREDENTIALS_JSON चाहिए")
-    return gspread.authorize(creds)
+    client = gspread.authorize(creds)
+    _add_retry(client)
+    return client
+
+
+def _add_retry(client) -> None:
+    """Google 'Quota exceeded (429)' या अस्थायी 5xx पर रुकने के बजाय इंतज़ार करके दोबारा कोशिश (हर API कॉल पर)।
+    Read quota 60/मिनट है — रुकने पर अगले मिनट में खुल जाता है।"""
+    import time
+    target = getattr(client, "http_client", None) or client
+    if getattr(target, "_retry_wrapped", False) or not hasattr(target, "request"):
+        return
+    orig = target.request
+    waits = (20, 40, 60, 60, 60, 60)
+
+    def wrapped(*a, **kw):
+        for i in range(len(waits) + 1):
+            try:
+                return orig(*a, **kw)
+            except gspread.exceptions.APIError as e:
+                code = getattr(getattr(e, "response", None), "status_code", 0)
+                if code not in (429, 500, 502, 503) or i == len(waits):
+                    raise
+                print(f"[शीट] Google {code} (कोटा/व्यस्त) — {waits[i]} सेकंड रुककर दोबारा कोशिश {i + 1}/{len(waits)}", flush=True)
+                time.sleep(waits[i])
+
+    target.request = wrapped
+    target._retry_wrapped = True
 
 
 def open_book(client=None):
@@ -91,59 +118,15 @@ def pending_emails(book, journal: str, limit: int, exclude: set | None = None) -
     return out
 
 
-STATUS_COLS = ("Status", "Batch_ID", "Sent_Time")
-_hdr_cache: dict = {}
-
-
-def ensure_status_columns(book) -> None:
-    """दोनों ईमेल-टैब में Status / Batch_ID / Sent_Time न हों तो हेडर के नाम से जोड़ दो (जैसे PCR_Emails में
-    सिर्फ़ Email + Email_Check हों)। हों तो कुछ नहीं करता। dry-run में कुछ नहीं लिखता।"""
-    if config.DRY_RUN:
-        return
-    for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
-        ws = book.worksheet(tab)
-        head = [h.strip() for h in ws.row_values(1)]
-        missing = [n for n in STATUS_COLS if n not in head]
-        if not missing:
-            continue
-        start = len(head) + 1
-        need = start + len(missing) - 1
-        if need > getattr(ws, "col_count", need):
-            ws.add_cols(need - ws.col_count)
-        ws.batch_update([{"range": f"{col_letter(start + i)}1", "values": [[n]]} for i, n in enumerate(missing)])
-        _hdr_cache.pop(tab, None)
-
-
-def status_cols(book, tab: str) -> dict:
-    """Status/Batch_ID/Sent_Time के 0-आधारित स्थान — हेडर के नाम से।"""
-    if tab not in _hdr_cache:
-        head = [h.strip() for h in book.worksheet(tab).row_values(1)]
-        miss = [n for n in STATUS_COLS if n not in head]
-        if miss:
-            raise RuntimeError(f"{tab}: कॉलम नहीं मिले {miss}")
-        _hdr_cache[tab] = {n: head.index(n) for n in STATUS_COLS}
-    return _hdr_cache[tab]
-
-
 def update_status(book, journal: str, rows: list[int], status: str,
                   batch_id: str = "", sent_time: str = "") -> None:
-    """Status/Batch_ID/Sent_Time — हेडर के नाम से सही कॉलम में, एक ही API कॉल में।"""
+    """Status/Batch_ID/Sent_Time (B:D) एक ही API कॉल में।"""
     if not rows:
         return
     if config.DRY_RUN:                      # dry-run में शीट में कुछ नहीं लिखा जाता
         return
-    tab = config.EMAIL_TAB_FOR[journal]
-    ws = book.worksheet(tab)
-    c = status_cols(book, tab)
-    L = {n: col_letter(c[n] + 1) for n in STATUS_COLS}
-    together = c["Batch_ID"] == c["Status"] + 1 and c["Sent_Time"] == c["Batch_ID"] + 1
-    data = []
-    for r in rows:
-        if together:
-            data.append({"range": f"{L['Status']}{r}:{L['Sent_Time']}{r}", "values": [[status, batch_id, sent_time]]})
-        else:
-            for n, v in zip(STATUS_COLS, (status, batch_id, sent_time)):
-                data.append({"range": f"{L[n]}{r}", "values": [[v]]})
+    ws = book.worksheet(config.EMAIL_TAB_FOR[journal])
+    data = [{"range": f"B{r}:D{r}", "values": [[status, batch_id, sent_time]]} for r in rows]
     ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
