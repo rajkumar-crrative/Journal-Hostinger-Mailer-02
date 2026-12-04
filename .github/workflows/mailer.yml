@@ -43,7 +43,6 @@ jobs:
       PASS_PCR_EDITORIAL: ${{ secrets.PASS_PCR_EDITORIAL }}
       DELAY_BATCH_MIN: ${{ vars.DELAY_BATCH_MIN || '120' }}
       DELAY_BATCH_MAX: ${{ vars.DELAY_BATCH_MAX || '240' }}
-      SLOT_TIMES: ${{ vars.SLOT_TIMES }}   # खाली = हमारे डिफ़ॉल्ट 14:00,16:00,18:00,20:00; बदलना हो तो Variable SLOT_TIMES में लिखो
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
