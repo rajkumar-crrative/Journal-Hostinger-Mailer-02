@@ -2,6 +2,7 @@
 नतीजा 4 में से एक, ताकि शीट का Status सुरक्षित तरीक़े से तय हो:
   done    → गया (ठुकराए गए ईमेल अलग)        revert  → गया नहीं, Pending में लौटाओ
   failed  → स्थायी विफल                        unknown → पता नहीं, दोबारा मत भेजो (Status=Check)"""
+import re
 from dataclasses import dataclass, field
 
 import config
@@ -17,15 +18,33 @@ class Result:
     msg: object = None
 
 
+def body_problem(subject: str, html: str) -> str:
+    """बॉडी सही matter है या नहीं: खाली / बहुत छोटी / सब्जेक्ट जैसी हो तो कारण लौटाता है।"""
+    plain = " ".join(re.sub(r"<[^>]+>", " ", html or "").split())
+    if not plain:
+        return "बॉडी खाली है"
+    if plain.strip().lower() == (subject or "").strip().lower():
+        return "बॉडी में matter की जगह subject है"
+    if len(plain) < 150:
+        return f"बॉडी बहुत छोटी ({len(plain)} अक्षर) — matter नहीं लगता"
+    return ""
+
+
 def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
-            to_recipients: bool = False) -> Result:
+            recipients_in_to: bool = False) -> Result:
+    recipients = [r for r in recipients if not config.is_own(r)]     # दूसरी सुरक्षा: अपने अकाउंट पर कभी नहीं
+    if not recipients:
+        return Result("revert", note="भेजा नहीं — कोई वैध प्राप्तकर्ता नहीं बचा")
+    bad = body_problem(subject, html)
+    if bad:                                               # बॉडी में matter न हो तो कभी मत भेजो
+        return Result("revert", note=f"भेजा नहीं — {bad}")
     if config.DRY_RUN:
         return Result("done", note="dry-run: कुछ नहीं बनाया/भेजा")
-    msg = draft_imap.build_message(acc.email, recipients, subject, html, to_recipients)
+    msg = draft_imap.build_message(acc.email, recipients, subject, html, recipients_in_to)
 
     if mode == "draft":                                   # सिर्फ़ ड्राफ़्ट, भेजना नहीं
         try:
-            draft_imap.create_draft(acc, recipients, subject, html, to_recipients)
+            draft_imap.create_draft(acc, recipients, subject, html)
             return Result("done", msg=msg)
         except Exception as e:
             return Result("revert", note=f"ड्राफ़्ट सेव विफल: {e}")
