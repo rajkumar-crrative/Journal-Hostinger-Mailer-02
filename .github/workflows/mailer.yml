@@ -1,60 +1,55 @@
 name: Journal Hostinger Mailer
 
 on:
-  # Timer: har slot ke time par (IST -> UTC, 5:30 ghante peeche). GitHub kabhi-kabhi 5-20 minute late chalata hai;
-  # code 60 minute tak ki deri sambhal leta hai, aur ek slot aaj do baar nahi chalta.
-  # (Pakke time ke liye cron-job.org se bhi isi workflow ko chala sakte ho: inputs auto=1 aur slot=14:00 ...)
-  schedule:
-    - cron: "30 8 * * *"     # 14:00 IST
-    - cron: "30 10 * * *"    # 16:00 IST
-    - cron: "30 12 * * *"    # 18:00 IST
-    - cron: "30 14 * * *"    # 20:00 IST
   workflow_dispatch:
     inputs:
-      run_test:
-        description: "1 = MAIL CHECK: Test_Check wali apni email par 8 test mail (asli mail jaate hain, dry_run ka asar nahi)"
-        default: "1"
-      run_main:
-        description: "1 = asli slot run (3 journal x 5 draft x 50 email). Pehle 0 rakho"
-        default: "0"
-      dry_run:
-        description: "sirf slot run ke liye: 1 = kuch nahi bhejega/likhega (rehearsal), 0 = asli mail"
-        default: "1"
-      slot:
-        description: "14:00 / 16:00 / 18:00 / 20:00 (khali = apne-aap)"
-        default: ""
       mode:
-        description: "send = draft banakar bhejo | draft = sirf draft"
+        description: "send = ड्राफ़्ट बनाकर भेजो | draft = सिर्फ़ ड्राफ़्ट"
         default: "send"
-      auto:
-        description: "sirf cron-job.org ke liye: 1 = timer wala asli run (slot bharna zaroori)"
+      slot:
+        description: "14:00 / 16:00 / 18:00 / 20:00 (खाली = अपने-आप)"
+        default: ""
+      dry_run:
+        description: "1 = मुख्य रन सिर्फ़ टेस्ट (कुछ नहीं बनेगा/भेजेगा/लिखेगा)"
+        default: "1"
+      run_test:
+        description: "1 = Test_Check के 8 मेल भी भेजो (असली मेल जाते हैं)"
         default: "0"
+      run_main:
+        description: "1 = मुख्य स्लॉट रन भी चलाओ"
+        default: "1"
+  # समय पर चलाने का काम cron-job.org करती है (GitHub को workflow_dispatch भेजकर)। यहाँ GitHub का अपना schedule नहीं है।
 
 concurrency:
-  group: hostinger-mailer
+  group: journal-mailer
   cancel-in-progress: false
 
 jobs:
   send-emails:
+    # ऑटो-रन तभी चलेगा जब repo Variable AUTO_RUN = 1 हो (टेस्ट पूरे होने तक बंद रखो)
+    if: github.event_name != 'schedule' || vars.AUTO_RUN == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
     env:
-      TZ_NAME: Asia/Kolkata
       SHEET_ID: ${{ secrets.SHEET_ID }}
       GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON }}
+      PASS_IJRPA_EDITOR: ${{ secrets.PASS_IJRPA_EDITOR }}
       PASS_IJRPA_PUBLISHER: ${{ secrets.PASS_IJRPA_PUBLISHER }}
       PASS_IJRPA_EDITORIAL: ${{ secrets.PASS_IJRPA_EDITORIAL }}
-      PASS_IJRPA_EDITOR: ${{ secrets.PASS_IJRPA_EDITOR }}
+      PASS_IJARP_EDITOR: ${{ secrets.PASS_IJARP_EDITOR }}
       PASS_IJARP_ADMIN: ${{ secrets.PASS_IJARP_ADMIN }}
       PASS_IJARP_EDITORIAL: ${{ secrets.PASS_IJARP_EDITORIAL }}
-      PASS_IJARP_EDITOR: ${{ secrets.PASS_IJARP_EDITOR }}
       PASS_PCR_EDITOR: ${{ secrets.PASS_PCR_EDITOR }}
       PASS_PCR_EDITORIAL: ${{ secrets.PASS_PCR_EDITORIAL }}
-      BOUNCE_CLEAN: ${{ vars.BOUNCE_CLEAN }}
+      DELAY_BATCH_MIN: ${{ vars.DELAY_BATCH_MIN || '120' }}
+      DELAY_BATCH_MAX: ${{ vars.DELAY_BATCH_MAX || '240' }}
+      SLOT_TIMES: ${{ vars.SLOT_TIMES }}   # खाली = हमारे डिफ़ॉल्ट 14:00,16:00,18:00,20:00; बदलना हो तो Variable SLOT_TIMES में लिखो
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
@@ -64,71 +59,30 @@ jobs:
 
       - name: Verify secrets available
         run: |
-          missing=""
-          for v in SHEET_ID GOOGLE_CREDENTIALS_JSON PASS_IJRPA_PUBLISHER PASS_IJRPA_EDITORIAL PASS_IJRPA_EDITOR PASS_IJARP_ADMIN PASS_IJARP_EDITORIAL PASS_IJARP_EDITOR PASS_PCR_EDITOR PASS_PCR_EDITORIAL; do
-            if [ -z "${!v}" ]; then missing="$missing $v"; fi
+          echo "SHEET_ID loaded: ${#SHEET_ID}"
+          echo "GOOGLE_CREDENTIALS_JSON loaded: ${#GOOGLE_CREDENTIALS_JSON}"
+          for v in PASS_IJRPA_EDITOR PASS_IJRPA_PUBLISHER PASS_IJRPA_EDITORIAL \
+                   PASS_IJARP_EDITOR PASS_IJARP_ADMIN PASS_IJARP_EDITORIAL \
+                   PASS_PCR_EDITOR PASS_PCR_EDITORIAL; do
+            [ -n "${!v}" ] || { echo "MISSING: $v"; exit 1; }
           done
-          if [ -n "$missing" ]; then echo "Secrets gayab:$missing"; exit 1; fi
-          echo "Sab secrets maujood hain"
+          echo "All 8 Hostinger password secrets wired successfully."
 
-      - name: Prepare (slot, mode, dry-run tay karo)
-        id: p
-        env:
-          EVENT: ${{ github.event_name }}
-          CRON: ${{ github.event.schedule }}
-          IN_MODE: ${{ inputs.mode }}
-          IN_SLOT: ${{ inputs.slot }}
-          IN_DRY: ${{ inputs.dry_run }}
-          IN_TEST: ${{ inputs.run_test }}
-          IN_MAIN: ${{ inputs.run_main }}
-          IN_AUTO: ${{ inputs.auto }}
-        run: |
-          AUTO="0"
-          if [ "$EVENT" = "schedule" ]; then
-            case "$CRON" in
-              "30 8 * * *")  SLOT="14:00" ;;
-              "30 10 * * *") SLOT="16:00" ;;
-              "30 12 * * *") SLOT="18:00" ;;
-              "30 14 * * *") SLOT="20:00" ;;
-              *) echo "Anjaan schedule: $CRON"; exit 1 ;;
-            esac
-            MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; AUTO="1"
-          elif [ "$IN_AUTO" = "1" ]; then
-            SLOT="$IN_SLOT"; MODE="send"; DRY=""; RUN_MAIN="1"; RUN_TEST="0"; AUTO="1"
-            if [ -z "$SLOT" ]; then echo "auto=1 me slot bharna zaroori hai"; exit 1; fi
-          else
-            SLOT="$IN_SLOT"; MODE="${IN_MODE:-send}"; RUN_MAIN="${IN_MAIN:-0}"; RUN_TEST="${IN_TEST:-1}"
-            if [ "$IN_DRY" = "0" ]; then DRY=""; else DRY="--dry-run"; fi
-          fi
-          case "$MODE" in send|draft) ;; *) echo "mode sirf send ya draft"; exit 1 ;; esac
-          if [ -n "$SLOT" ]; then
-            case "$SLOT" in 14:00|16:00|18:00|20:00) ;; *) echo "slot galat: $SLOT"; exit 1 ;; esac
-          fi
-          # Doctor: sirf slot-run me us slot ke accounts; test-check me sabhi 8 accounts ki login-jaanch
-          DOC=""
-          if [ "$RUN_TEST" != "1" ] && [ -n "$SLOT" ]; then DOC="--slot $SLOT"; fi
-          echo "event=$EVENT slot=${SLOT:-auto} mode=$MODE slot-run-dry=${DRY:-NO(asli)} run_main=$RUN_MAIN run_test=$RUN_TEST auto=$AUTO"
-          {
-            echo "slot=$SLOT"; echo "mode=$MODE"; echo "dry=$DRY"; echo "doc=$DOC"
-            echo "run_main=$RUN_MAIN"; echo "run_test=$RUN_TEST"
-            if [ "$AUTO" = "1" ]; then echo "auto=--auto"; else echo "auto="; fi
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Doctor - sheet, code aur Hostinger login ka milan (kuch bhejta nahi)
-        run: python main.py --doctor ${{ steps.p.outputs.doc }}
-
-      - name: Email_Check - ईमेल सत्यापन (Genuine / Invalid)
+      - name: "Email_Check - ईमेल सत्यापन (Genuine / Invalid)"
         run: python main.py --verify
 
-      - name: Test_Check - MAIL CHECK, 8 अकाउंट से 8 मेल अपनी ईमेल पर (TO में)
-        if: steps.p.outputs.run_test == '1'
+      - name: "Test_Check - 8 अकाउंट से 8 मेल, 1 मिनट के अंतर पर (सिर्फ़ हाथ से रन पर)"
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_test == '1'
         run: python main.py --test-check
 
-      - name: Slot run - 3 जर्नल एक साथ, 5-5 ड्राफ़्ट (50 ईमेल) बनाओ + भेजो
-        if: steps.p.outputs.run_main == '1'
+      - name: "Slot run - 3 जर्नल एक साथ, ड्राफ़्ट बनाओ + भेजो"
+        if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_main != '0'
         env:
-          SLOT: ${{ steps.p.outputs.slot }}
-          MODE: ${{ steps.p.outputs.mode }}
-          DRY: ${{ steps.p.outputs.dry }}
-          AUTOF: ${{ steps.p.outputs.auto }}
-        run: python main.py --mode "$MODE" ${SLOT:+--slot "$SLOT"} $DRY $AUTOF
+          MODE_IN: ${{ github.event.inputs.mode || vars.AUTO_MODE || 'send' }}
+          SLOT_IN: ${{ github.event.inputs.slot }}
+          DRY_IN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run || '0' }}
+        run: |
+          ARGS="--mode $MODE_IN"
+          [ -n "$SLOT_IN" ] && ARGS="$ARGS --slot $SLOT_IN"
+          [ "$DRY_IN" = "1" ] && ARGS="$ARGS --dry-run"
+          python main.py $ARGS
