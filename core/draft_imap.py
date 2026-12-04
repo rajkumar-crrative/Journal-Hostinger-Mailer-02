@@ -1,5 +1,5 @@
 """IMAP: Drafts में ड्राफ़्ट बनाना, Sent में कॉपी रखना, भेजने के बाद ड्राफ़्ट हटाना।
-असली ड्राफ़्ट: 50 में से पहली TO_PER_DRAFT (10) ईमेल To में, बाक़ी (40) Bcc में — भेजने वाले की अपनी ईमेल To में नहीं।"""
+प्राप्तकर्ता BCC में, TO में भेजने वाला अकाउंट ख़ुद।"""
 import imaplib
 import re
 import time
@@ -11,22 +11,22 @@ from core import textutil
 
 
 def build_message(sender: str, recipients: list[str], subject: str, html: str,
-                  to_recipients: bool = False) -> EmailMessage:
-    """to_recipients=True (Test_Check): सारे प्राप्तकर्ता TO में।
-    to_recipients=False (असली ड्राफ़्ट): पहली config.TO_PER_DRAFT (10) To में, बाक़ी Bcc में (भेजने वाला To में नहीं)।
-    TO_PER_DRAFT=0 हो तो पुराना तरीक़ा: To में भेजने वाला, सब Bcc में।"""
+                  recipients_in_to: bool = False) -> EmailMessage:
+    """सामान्य मेल: पहली TO_COUNT (10) ईमेल To में, बाकी (40) BCC में। हमारी अपनी ईमेल To/BCC में नहीं (सिर्फ़ From)।
+    टेस्ट मेल (recipients_in_to=True): आपकी निजी ईमेल सीधे To में (BCC नहीं)।"""
+    sender_l = sender.strip().lower()
+    recipients = [r for r in recipients if r.strip().lower() != sender_l and not config.is_own(r)]   # अपनी ईमेल कहीं नहीं
     msg = EmailMessage()
     msg["From"] = sender
-    n = 0 if to_recipients else max(0, config.TO_PER_DRAFT)
-    if to_recipients:
+    if recipients_in_to:
         msg["To"] = ", ".join(recipients)
-    elif n > 0:
-        msg["To"] = ", ".join(recipients[:n])
-        if recipients[n:]:
-            msg["Bcc"] = ", ".join(recipients[n:])
     else:
-        msg["To"] = sender
-        msg["Bcc"] = ", ".join(recipients)
+        n = max(0, config.TO_COUNT)
+        to_part, bcc_part = recipients[:n], recipients[n:]
+        if to_part:
+            msg["To"] = ", ".join(to_part)
+        if bcc_part:
+            msg["Bcc"] = ", ".join(bcc_part)
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1])
@@ -87,10 +87,9 @@ def save_draft(account, msg: EmailMessage) -> bool:
         return False
 
 
-def create_draft(account, recipients: list[str], subject: str, html: str,
-                 to_recipients: bool = False) -> EmailMessage:
+def create_draft(account, recipients: list[str], subject: str, html: str) -> EmailMessage:
     """सिर्फ़-ड्राफ़्ट मोड: सेव न हो तो एरर।"""
-    msg = build_message(account.email, recipients, subject, html, to_recipients)
+    msg = build_message(account.email, recipients, subject, html)
     if config.DRY_RUN:
         return msg
     imap = _login(account)
