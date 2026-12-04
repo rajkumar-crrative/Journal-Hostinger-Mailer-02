@@ -1,7 +1,7 @@
 """Google Sheets (gspread) रैपर: पढ़ना, Pending उठाना, Status बैच-अपडेट, स्लॉट-प्लान।"""
 import json
-import os
 import re
+import os
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -80,7 +80,7 @@ def pending_emails(book, journal: str, limit: int, exclude: set | None = None) -
             continue
         if str(r.get(config.COL_EMAIL_CHECK, "")).strip().lower() != "genuine":
             continue
-        if email.lower() in exclude:
+        if email.lower() in exclude or config.is_own(email):   # अपने अकाउंट कभी नहीं चुने जाते
             continue
         if tab == config.TAB_ARP_RPA and journal_of_batch(r.get("Batch_ID", "")) not in (None, journal):
             continue
@@ -96,8 +96,8 @@ _hdr_cache: dict = {}
 
 
 def ensure_status_columns(book) -> None:
-    """दोनों ईमेल-टैब में Status / Batch_ID / Sent_Time कॉलम न हों तो हेडर के नाम से जोड़ दो
-    (जैसे PCR_Emails में सिर्फ़ Email + Email_Check हैं)। dry-run में कुछ नहीं लिखता।"""
+    """दोनों ईमेल-टैब में Status / Batch_ID / Sent_Time न हों तो हेडर के नाम से जोड़ दो (जैसे PCR_Emails में
+    सिर्फ़ Email + Email_Check हों)। हों तो कुछ नहीं करता। dry-run में कुछ नहीं लिखता।"""
     if config.DRY_RUN:
         return
     for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
@@ -115,7 +115,7 @@ def ensure_status_columns(book) -> None:
 
 
 def status_cols(book, tab: str) -> dict:
-    """Status/Batch_ID/Sent_Time के 0-आधारित स्थान — हेडर के नाम से (कॉलम की जगह बदले तब भी सही)।"""
+    """Status/Batch_ID/Sent_Time के 0-आधारित स्थान — हेडर के नाम से।"""
     if tab not in _hdr_cache:
         head = [h.strip() for h in book.worksheet(tab).row_values(1)]
         miss = [n for n in STATUS_COLS if n not in head]
@@ -144,36 +144,7 @@ def update_status(book, journal: str, rows: list[int], status: str,
         else:
             for n, v in zip(STATUS_COLS, (status, batch_id, sent_time)):
                 data.append({"range": f"{L[n]}{r}", "values": [[v]]})
-    ws.batch_update(data, value_input_option="RAW")      # RAW: Sent_Time जैसा लिखा वैसा ही रहे (तारीख़ अपने-आप न बदले)
-
-
-def release_stuck(book) -> int:
-    """पिछला रन बीच में टूटा हो तो 'Sending' में अटकी पंक्तियाँ 'Check' कर दो (Pending नहीं — दोबारा मेल न जाए)।
-    एक समय में एक ही रन चलता है (workflow concurrency), इसलिए रन की शुरुआत में हर 'Sending' पुरानी ही है।"""
-    if config.DRY_RUN:
-        return 0
-    total = 0
-    for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
-        rows = [r["_row"] for r in records(book, tab) if str(r.get("Status", "")).strip().lower() == "sending"]
-        if rows:
-            L = col_letter(status_cols(book, tab)["Status"] + 1)
-            book.worksheet(tab).batch_update(
-                [{"range": f"{L}{r}", "values": [[config.ST_CHECK]]} for r in rows], value_input_option="RAW")
-            total += len(rows)
-    return total
-
-
-def slot_already_ran(book, slot: str) -> bool:
-    """आज इसी स्लॉट का कोई बैच (BATCH_<जर्नल>_<HHMM>_..) लिखा जा चुका हो तो True — टाइमर दो बार चले तो दोहराव न हो।"""
-    hhmm = slot.replace(":", "")
-    today = config.now_ist_dt().strftime("%Y-%m-%d")
-    for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
-        for r in records(book, tab):
-            parts = str(r.get("Batch_ID", "")).strip().split("_")
-            if len(parts) >= 3 and parts[0] == "BATCH" and parts[2] == hhmm \
-                    and str(r.get("Sent_Time", "")).strip().startswith(today):
-                return True
-    return False
+    ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
 def active_rows(book, tab: str) -> list[dict]:
@@ -181,30 +152,44 @@ def active_rows(book, tab: str) -> list[dict]:
 
 
 def _norm_slot(v) -> str:
-    """'14:00', '14:00:00', '2:00 PM' — सब 'HH:MM' (24-घंटे) बन जाते हैं।"""
     s = str(v).strip()
-    m = re.match(r"^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?$", s)
-    if m:
-        h, mi, ap = int(m.group(1)), int(m.group(2)), m.group(3)
-        if ap:
-            h = h % 12 + (12 if ap.lower() == "pm" else 0)
-        return f"{h:02d}:{mi:02d}"
+    if ":" in s:
+        h, m = s.split(":")[:2]
+        return f"{int(h):02d}:{int(m):02d}"
     return s
 
 
-def slot_plan(book, slot: str) -> dict:
-    """Time_Slots_Schedule से: {'active': bool, 'drafts': {जर्नल: संख्या}}। पढ़ न सके तो डिफ़ॉल्ट।"""
+def slot_list(book) -> list[str]:
+    """Time_Slots_Schedule के Slot_Time (HH:MM) शीट के क्रम में। पढ़ न सके तो डिफ़ॉल्ट।"""
+    try:
+        out = []
+        for r in records(book, config.TAB_SLOTS):
+            v = str(r.get("Slot_Time", "")).strip()
+            if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", v):
+                n = _norm_slot(v)
+                if n not in out:
+                    out.append(n)
+        return out or list(config.SLOTS)
+    except Exception:
+        return list(config.SLOTS)
+
+
+def slot_plan(book, slot: str, idx: int | None = None) -> dict:
+    """Time_Slots_Schedule से: {'active': bool, 'drafts': {जर्नल: संख्या}}। पढ़ न सके तो डिफ़ॉल्ट।
+    समय (slot) वाली पंक्ति न मिले तो idx वाले क्रम की पंक्ति ली जाती है।"""
     plan = {"active": True, "drafts": {j: config.DRAFTS_PER_SLOT for j in config.JOURNALS}}
     try:
-        for r in records(book, config.TAB_SLOTS):
-            if _norm_slot(r.get("Slot_Time", "")) != slot:
-                continue
-            plan["active"] = str(r.get("Active", "Yes")).strip().lower() == "yes"
+        rows = [r for r in records(book, config.TAB_SLOTS)
+                if re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", str(r.get("Slot_Time", "")).strip())]
+        pick = next((r for r in rows if _norm_slot(r.get("Slot_Time", "")) == slot), None)
+        if pick is None and idx is not None and 0 <= idx < len(rows):
+            pick = rows[idx]
+        if pick is not None:
+            plan["active"] = str(pick.get("Active", "Yes")).strip().lower() == "yes"
             for j in config.JOURNALS:
-                v = str(r.get(f"{j}_Drafts", "")).strip()
+                v = str(pick.get(f"{j}_Drafts", "")).strip()
                 if v:
                     plan["drafts"][j] = int(float(v))
-            break
     except Exception:
         pass
     return plan
