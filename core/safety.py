@@ -74,21 +74,6 @@ def matter_problems(html: str, journal: str) -> list[str]:
     return bad
 
 
-def body_problems(html: str, subjects: list[str]) -> list[str]:
-    """मेल की बॉडी में सही matter जाए, subject नहीं — इसकी पक्की जाँच।"""
-    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html or "")).strip()
-    bad = []
-    if len(text) < 150:
-        bad.append(f"matter बहुत छोटा ({len(text)} अक्षर) — बॉडी में matter नहीं लगता")
-    low = text.lower()
-    for s in subjects:
-        s2 = re.sub(r"\s+", " ", s).strip().lower()
-        if s2 and (low == s2 or low.startswith(s2)):
-            bad.append("बॉडी की शुरुआत subject जैसी है — matter की जगह subject आ गया")
-            break
-    return bad
-
-
 def chunk(emails: list, size: int | None = None, full_only: bool = True) -> list[list]:
     """50-50 के समूह। full_only=True में अधूरा आख़िरी समूह छोड़ दिया जाता है (सख़्ती से 50)।"""
     size = size or config.EMAILS_PER_DRAFT
