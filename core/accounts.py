@@ -17,12 +17,10 @@ class Account:
 
 
 def load(book, journal: str) -> list[Account]:
-    names = {config.SLOT_ACCOUNTS[s][journal].lower() for s in config.SLOTS}   # सिर्फ़ स्लॉट-तालिका वाले अकाउंट
     rows = [r for r in sheets.active_rows(book, config.TAB_ACCOUNTS)
-            if str(r.get("Journal_Category", "")).strip().upper() == journal
-            and str(r.get("Hostinger_Email_ID", "")).split("@")[0].strip().lower() in names]
+            if str(r.get("Journal_Category", "")).strip().upper() == journal]
     accs = []
-    for r in rows:
+    for r in rows[: config.ACCOUNT_COUNT[journal]]:
         email = str(r["Hostinger_Email_ID"]).strip()
         accs.append(Account(journal, email, config.account_password(journal, email)))
     if not accs:
@@ -30,21 +28,8 @@ def load(book, journal: str) -> list[Account]:
     return accs
 
 
-def _local(acc: Account) -> str:
-    return acc.email.split("@")[0].strip().lower()
-
-
-def for_slot(book, journal: str, slot: str) -> list[Account]:
-    """इस स्लॉट पर इस जर्नल का एक तय अकाउंट (config.SLOT_ACCOUNTS से)।"""
-    want = config.SLOT_ACCOUNTS[slot][journal].lower()
-    for acc in load(book, journal):
-        if _local(acc) == want:
-            return [acc]
-    raise RuntimeError(f"{journal}: स्लॉट {slot} का अकाउंट '{want}@...' Hostinger_Accounts में Active नहीं मिला")
-
-
 def load_all(book) -> list[Account]:
-    """टेस्ट के लिए: स्लॉट-तालिका के सभी अकाउंट (IJRPA, IJARP, PCR क्रम में) = 8।"""
+    """सभी जर्नल के अकाउंट (IJRPA, IJARP, PCR क्रम में)।"""
     out = []
     for j in config.JOURNALS:
         out.extend(load(book, j))
