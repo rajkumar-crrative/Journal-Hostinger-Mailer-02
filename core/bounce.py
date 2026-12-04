@@ -172,7 +172,6 @@ def run(book, log=print) -> int:
     """बाउंस पढ़ो और शीट साफ़ करो। कोई भी गड़बड़ हो तो मुख्य काम नहीं रुकता (अपवाद निगल लेता है)।"""
     from core import accounts, sheets
     try:
-        sheets.ensure_status_columns(book)               # PCR में Status कॉलम न हो तो जोड़ो (वरना mark() टूटता)
         sheet_emails = set()
         for tab in (config.TAB_ARP_RPA, config.TAB_PCR):
             sheet_emails |= {str(r.get("Email", "")).strip().lower() for r in sheets.records(book, tab)}
