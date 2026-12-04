@@ -3,8 +3,11 @@
   retry        → अस्थायी दिक्कत, मेल गया नहीं: बाद में दोबारा
   batch_failed → सर्वर ने मेल ठुकराया (स्थायी)
   unknown      → भेजने के बीच कनेक्शन टूटा: पता नहीं गया या नहीं (दोबारा मत भेजो)"""
+import copy
+import io
 import smtplib
 import time
+from email.generator import BytesGenerator
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
@@ -16,9 +19,9 @@ THROTTLE_WORDS = ("rate", "limit", "quota", "too many", "spam", "blocked", "bloc
 
 
 class SendError(Exception):
-    def __init__(self, kind: str, detail: str):
+    def __init__(self, kind: str, detail: str, safe: bool = False):
         super().__init__(detail)
-        self.kind, self.detail = kind, detail
+        self.kind, self.detail, self.safe = kind, detail, safe      # safe=True: मेल गया नहीं, दोबारा कोशिश सुरक्षित
 
 
 def build_message(sender: str, to: str, subject: str, html: str) -> EmailMessage:
@@ -36,19 +39,50 @@ def _is_throttle(code: int, text: str) -> bool:
     return code in (421, 450, 451, 452, 454) or any(w in t for w in THROTTLE_WORDS)
 
 
+def _flatten(msg: EmailMessage) -> bytes:
+    """Bcc हेडर हटाकर भेजने लायक बाइट्स (वही जो send_message करता है)।"""
+    m2 = copy.deepcopy(msg)
+    del m2["Bcc"]
+    buf = io.BytesIO()
+    BytesGenerator(buf, policy=m2.policy.clone(linesep="\r\n")).flatten(m2)
+    return buf.getvalue()
+
+
 def _once(acc, msg: EmailMessage, recipients: list[str]) -> dict:
+    """एक कोशिश। चरण: कनेक्ट → लॉगिन → MAIL → RCPT → DATA।
+    DATA से पहले कनेक्शन टूटे तो मेल गया ही नहीं (सुरक्षित दोबारा कोशिश)।
+    DATA के बीच/बाद टूटे तो ही 'unknown' (पता नहीं)।"""
     try:
         conn = smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT, timeout=90)
         conn.login(acc.email, acc.password)
     except smtplib.SMTPAuthenticationError as e:
         raise SendError("account", f"लॉगिन विफल: {e}")
     except Exception as e:
-        raise SendError("retry", f"कनेक्ट विफल: {e}")
+        raise SendError("retry", f"कनेक्ट विफल: {e}", safe=True)
+    stage = "mail"
     try:
-        refused = conn.send_message(msg, to_addrs=recipients)   # Bcc हेडर अपने-आप हटकर जाता है
-        return {k: str(v) for k, v in (refused or {}).items()}
-    except smtplib.SMTPRecipientsRefused as e:
-        raise SendError("batch_failed", f"सब प्राप्तकर्ता ठुकराए: {e}")
+        data = _flatten(msg)
+        code, resp = conn.mail(msg["From"])
+        if code != 250:
+            raise smtplib.SMTPSenderRefused(code, resp, msg["From"])
+        stage = "rcpt"
+        refused, ok = {}, 0
+        for r in recipients:
+            code, resp = conn.rcpt(r)
+            text = (resp or b"").decode("utf-8", "ignore")
+            if code in (250, 251):
+                ok += 1
+            elif _is_throttle(code, text) and ok == 0:
+                raise SendError("account", f"थ्रॉटल/ब्लॉक {code}: {text}")
+            else:
+                refused[r] = f"{code} {text}"
+        if ok == 0:
+            raise SendError("batch_failed", f"सब प्राप्तकर्ता ठुकराए: {list(refused.values())[:1]}")
+        stage = "data"
+        conn.data(data)
+        return refused
+    except SendError:
+        raise
     except smtplib.SMTPSenderRefused as e:
         raise SendError("account", f"भेजने वाला ठुकराया: {e}")
     except smtplib.SMTPDataError as e:
@@ -59,8 +93,10 @@ def _once(acc, msg: EmailMessage, recipients: list[str]) -> dict:
     except smtplib.SMTPResponseException as e:
         text = (e.smtp_error or b"").decode("utf-8", "ignore")
         raise SendError("account" if _is_throttle(e.smtp_code, text) else "retry", f"{e.smtp_code}: {text}")
-    except Exception as e:                       # टाइमआउट/कनेक्शन टूटा — नतीजा अनिश्चित
-        raise SendError("unknown", f"भेजते समय टूटा: {e}")
+    except Exception as e:                       # कनेक्शन टूटा / टाइमआउट
+        if stage in ("mail", "rcpt"):            # DATA शुरू ही नहीं हुआ → मेल गया नहीं, सुरक्षित दोबारा
+            raise SendError("retry", f"कनेक्शन टूटा ({stage} चरण, मेल गया नहीं): {e}", safe=True)
+        raise SendError("unknown", f"भेजते समय (DATA) टूटा: {e}")
     finally:
         try:
             conn.quit()
@@ -78,7 +114,7 @@ def send(acc, msg: EmailMessage, recipients: list[str]) -> dict:
             return _once(acc, msg, recipients)
         except SendError as e:
             last = e
-            if e.kind != "retry" or "कनेक्ट" not in e.detail or attempt == config.SMTP_RETRIES:
+            if not e.safe or attempt == config.SMTP_RETRIES:
                 raise
             time.sleep(20 * (attempt + 1))
     raise last
