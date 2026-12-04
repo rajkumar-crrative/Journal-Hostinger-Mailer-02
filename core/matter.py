@@ -4,7 +4,6 @@ import config
 from core import richtext, sheets, textutil
 
 _cache: dict = {}
-MODE: dict = {}                # journal -> "rich" (रंगीन) / "html" (शीट में असली HTML) / "plain" (सादा, चेतावनी के साथ)
 
 
 def load(book, journal: str, month: str | None = None) -> tuple[str, str]:
@@ -30,15 +29,12 @@ def load(book, journal: str, month: str | None = None) -> tuple[str, str]:
 
     if textutil.is_html(raw):                      # शीट में असली HTML पड़ा हो तो जस का तस
         html = raw.replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month)
-        MODE[journal] = "html"
     else:
         try:
             col = sheets.header_index(book, config.TAB_MATTER, "Paste_Draft_Matter_Here") + 1
             html = richtext.cell_html(book, config.TAB_MATTER, row["_row"], col, month)
-            MODE[journal] = "rich"
         except Exception as e:
             print(f"[चेतावनी] {journal}: रंगीन matter नहीं पढ़ पाया ({e}) — सादा टेक्स्ट इस्तेमाल हो रहा है")
             html = textutil.to_html(raw.replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month))
-            MODE[journal] = "plain"
     _cache[key] = (html, str(row.get("Subject_Topic_Hint", "")))
     return _cache[key]
