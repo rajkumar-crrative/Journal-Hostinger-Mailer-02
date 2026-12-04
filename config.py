@@ -9,8 +9,6 @@ try:
 except ImportError:
     pass
 
-VERSION = "2026-12-03-v5"            # लॉग में दिखता है: पता चलता है GitHub में कौन सा संस्करण है
-
 SHEET_ID = os.getenv("SHEET_ID", "")
 SHEET_NAME = os.getenv("SHEET_NAME", "Hostinger_Email_Automation_System")
 CREDENTIALS_FILE = os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")
@@ -24,7 +22,6 @@ TAB_SUBJECTS = "Safe_Subject_Bank"
 TAB_RULES = "Hostinger_Safety_Rules"
 TAB_SLOTS = "Time_Slots_Schedule"
 TAB_TEST = "Test_Check"
-TAB_BOUNCE = "Bounce_Tracker"
 COL_EMAIL_CHECK = "Email_Check"
 
 JOURNALS = ("IJRPA", "IJARP", "PCR")
@@ -34,20 +31,44 @@ PHARMA_ONLY_JOURNAL = "PCR"          # pharmacy/medical सिर्फ़ PCR �
 
 ST_PENDING, ST_DRAFT, ST_SENT = "Pending", "Draft_Created", "Sent"
 ST_FAILED, ST_SKIPPED = "Failed", "Skipped"
-ST_BOUNCED = "Bounced"                       # भेजने के बाद बाउंस हुई ईमेल
 ST_SENDING, ST_CHECK = "Sending", "Check"   # Sending = भेजने से पहले दावा (दोबारा न जाए); Check = नतीजा अनिश्चित
 
-SLOTS = ("14:00", "16:00", "18:00", "20:00")
-# हर स्लॉट पर हर जर्नल का एक तय अकाउंट (ईमेल का @ से पहले वाला नाम); उसी से 5 ड्राफ़्ट × 50 ईमेल
-SLOT_ACCOUNTS = {
-    "14:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editor"},
-    "16:00": {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},
-    "18:00": {"IJRPA": "editor", "IJARP": "editor", "PCR": "editor"},
-    "20:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editorial"},
-}
+def _slots_from_env():
+    raw = os.getenv("SLOT_TIMES", "").strip()          # जैसे "14:00,16:00,18:00,20:00" (GitHub Variable SLOT_TIMES)
+    out = []
+    for p in raw.replace(";", ",").split(","):
+        p = p.strip()
+        if ":" in p:
+            h, m = p.split(":", 1)
+            out.append(f"{int(h):02d}:{int(m):02d}")
+    return tuple(out) or ("14:00", "16:00", "18:00", "20:00")          # Variable खाली हो तो हमारे समय
+
+
+SLOTS = _slots_from_env()
+DEFAULT_SLOTS = SLOTS
+# हर स्लॉट (क्रम से: पहला, दूसरा, तीसरा, चौथा) पर हर जर्नल का अकाउंट — ईमेल का @ से पहले वाला नाम।
+# उसी एक अकाउंट से उस जर्नल के सारे 5 ड्राफ़्ट जाते हैं (अकाउंट बंद हो तभी अगला)।
+SLOT_ACCOUNTS = (
+    {"IJRPA": "publisher", "IJARP": "admin",     "PCR": "editor"},       # पहला  14:00
+    {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},    # दूसरा 16:00
+    {"IJRPA": "editor",    "IJARP": "editor",    "PCR": "editor"},       # तीसरा 18:00
+    {"IJRPA": "publisher", "IJARP": "admin",     "PCR": "editorial"},    # चौथा  20:00
+)                       # शीट न पढ़ पाए तो यही; शीट के स्लॉट इन्हें बदल देते हैं
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Kolkata"))
-EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 ईमेल प्रति ड्राफ़्ट
-TO_PER_DRAFT = int(os.getenv("TO_PER_DRAFT", 10))   # इनमें से पहली 10 To में, बाक़ी (40) Bcc में। 0 = सब Bcc और To में भेजने वाला
+# हमारे अपने 8 अकाउंट — इन पर कभी कोई मेल नहीं जाएगा (To/Bcc/लिफ़ाफ़ा, कहीं नहीं)। और जोड़ने हों तो Variable OWN_EXTRA = a@x.com,b@y.com
+OWN_EMAILS = frozenset(e.lower() for e in (
+    "editor@ijrpa.com", "Publisher@ijrpa.com", "editorial@ijrpa.com",
+    "editor@ijarp.com", "admin@ijarp.com", "editorial@ijarp.com",
+    "editor@pcrjournal.com", "editorial@pcrjournal.com")) | frozenset(
+    x.strip().lower() for x in os.getenv("OWN_EXTRA", "").split(",") if x.strip())
+
+
+def is_own(email: str) -> bool:
+    return str(email).strip().lower() in OWN_EMAILS
+
+
+TO_COUNT = int(os.getenv("TO_COUNT", "10"))   # हर ड्राफ़्ट की 50 में से इतनी ईमेल To में, बाकी BCC में
+EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 (BCC)
 DRAFTS_PER_SLOT = int(os.getenv("DRAFTS_PER_SLOT", 5))   # Time_Slots_Schedule से बदल सकता है
 ALLOW_PARTIAL_DRAFT = os.getenv("ALLOW_PARTIAL_DRAFT", "0") == "1"
 DAILY_PER_ACCOUNT_MAX = int(os.getenv("DAILY_PER_ACCOUNT_MAX", 500))
@@ -58,7 +79,7 @@ DELAY_DRAFT = (int(os.getenv("DELAY_DRAFT_MIN", 60)), int(os.getenv("DELAY_DRAFT
 DELAY_BATCH = (int(os.getenv("DELAY_BATCH_MIN", 120)), int(os.getenv("DELAY_BATCH_MAX", 240)))  # दो ड्राफ़्ट के बीच 2-4 मिनट
 TEST_GAP = int(os.getenv("TEST_GAP_SECONDS", 60))                # टेस्ट मेल के बीच 1 मिनट
 MAX_RUN_MINUTES = int(os.getenv("MAX_RUN_MINUTES", 45))          # एक स्लॉट रन की अधिकतम अवधि
-SMTP_RETRIES = int(os.getenv("SMTP_RETRIES", 2))
+SMTP_RETRIES = int(os.getenv("SMTP_RETRIES", 3))
 SAVE_DRAFT_BEFORE_SEND = os.getenv("SAVE_DRAFT_BEFORE_SEND", "1") == "1"
 MATTER_FONT_SCALE = float(os.getenv("MATTER_FONT_SCALE", 1.0))
 
@@ -86,12 +107,10 @@ def now_ist() -> str:
 def current_slot(now: datetime | None = None) -> str:
     env = os.getenv("SLOT")
     if env:
-        if env not in SLOTS:
-            raise ValueError(f"अमान्य SLOT: {env}")
         return env
     now = now or datetime.now(TZ)
     mins = now.hour * 60 + now.minute
-    return min(SLOTS, key=lambda s: abs(int(s[:2]) * 60 - mins))
+    return min(SLOTS, key=lambda s: abs(int(s.split(":")[0]) * 60 + int(s.split(":")[1][:2]) - mins))
 
 
 def account_password(journal: str, email: str) -> str:
@@ -111,3 +130,6 @@ MAX_REFUSED_RATIO = float(os.getenv("MAX_REFUSED_RATIO", "0.3"))   # एक ड�
 STRICT_MATTER = os.getenv("STRICT_MATTER", "0") == "1"   # 1 = स्पैमी matter पर जर्नल रोको (डिफ़ॉल्ट 0 = सिर्फ़ चेतावनी)
 BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट से पहले बाउंस-सफ़ाई
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
+TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
+
+VERSION = "2026-12-04-H2"
