@@ -41,19 +41,11 @@ def _slots_from_env():
         if ":" in p:
             h, m = p.split(":", 1)
             out.append(f"{int(h):02d}:{int(m):02d}")
-    return tuple(out) or ("14:00", "16:00", "18:00", "20:00")          # Variable खाली हो तो हमारे समय
+    return tuple(out) or ("06:00", "08:00", "10:00", "12:00")
 
 
 SLOTS = _slots_from_env()
-DEFAULT_SLOTS = SLOTS
-# हर स्लॉट (क्रम से: पहला, दूसरा, तीसरा, चौथा) पर हर जर्नल का अकाउंट — ईमेल का @ से पहले वाला नाम।
-# उसी एक अकाउंट से उस जर्नल के सारे 5 ड्राफ़्ट जाते हैं (अकाउंट बंद हो तभी अगला)।
-SLOT_ACCOUNTS = (
-    {"IJRPA": "publisher", "IJARP": "admin",     "PCR": "editor"},       # पहला  14:00
-    {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},    # दूसरा 16:00
-    {"IJRPA": "editor",    "IJARP": "editor",    "PCR": "editor"},       # तीसरा 18:00
-    {"IJRPA": "publisher", "IJARP": "admin",     "PCR": "editorial"},    # चौथा  20:00
-)                       # शीट न पढ़ पाए तो यही; शीट के स्लॉट इन्हें बदल देते हैं
+DEFAULT_SLOTS = SLOTS                       # शीट न पढ़ पाए तो यही; शीट के स्लॉट इन्हें बदल देते हैं
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Kolkata"))
 # हमारे अपने 8 अकाउंट — इन पर कभी कोई मेल नहीं जाएगा (To/Bcc/लिफ़ाफ़ा, कहीं नहीं)। और जोड़ने हों तो Variable OWN_EXTRA = a@x.com,b@y.com
 OWN_EMAILS = frozenset(e.lower() for e in (
@@ -132,4 +124,4 @@ BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट 
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
 TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
 
-VERSION = "2026-12-04-H2"
+VERSION = "2026-12-04-I"
