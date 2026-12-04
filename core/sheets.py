@@ -19,34 +19,7 @@ def get_client():
         creds = Credentials.from_service_account_file(config.CREDENTIALS_FILE, scopes=SCOPES)
     else:
         raise FileNotFoundError("credentials.json या GOOGLE_CREDENTIALS_JSON चाहिए")
-    client = gspread.authorize(creds)
-    _add_retry(client)
-    return client
-
-
-def _add_retry(client) -> None:
-    """Google 'Quota exceeded (429)' या अस्थायी 5xx पर रुकने के बजाय इंतज़ार करके दोबारा कोशिश (हर API कॉल पर)।
-    Read quota 60/मिनट है — रुकने पर अगले मिनट में खुल जाता है।"""
-    import time
-    target = getattr(client, "http_client", None) or client
-    if getattr(target, "_retry_wrapped", False) or not hasattr(target, "request"):
-        return
-    orig = target.request
-    waits = (20, 40, 60, 60, 60, 60)
-
-    def wrapped(*a, **kw):
-        for i in range(len(waits) + 1):
-            try:
-                return orig(*a, **kw)
-            except gspread.exceptions.APIError as e:
-                code = getattr(getattr(e, "response", None), "status_code", 0)
-                if code not in (429, 500, 502, 503) or i == len(waits):
-                    raise
-                print(f"[शीट] Google {code} (कोटा/व्यस्त) — {waits[i]} सेकंड रुककर दोबारा कोशिश {i + 1}/{len(waits)}", flush=True)
-                time.sleep(waits[i])
-
-    target.request = wrapped
-    target._retry_wrapped = True
+    return gspread.authorize(creds)
 
 
 def open_book(client=None):
@@ -118,15 +91,36 @@ def pending_emails(book, journal: str, limit: int, exclude: set | None = None) -
     return out
 
 
+_HDR_CACHE: dict = {}
+
+
+def _status_cols(ws, tab: str) -> dict:
+    """टैब के हेडर से Status / Batch_ID / Sent_Time के कॉलम (1-आधारित)। न मिलें तो पुराना B,C,D।
+    इससे ARP_RPA_Emails (Email|Status|Batch_ID|Sent_Time|Email_Check) और PCR_Emails
+    (Email|Email_Check|Status|Batch_ID|Sent_Time) दोनों बिना शीट बदले सही चलते हैं।"""
+    if tab not in _HDR_CACHE:
+        try:
+            head = [h.strip() for h in ws.row_values(1)]
+            _HDR_CACHE[tab] = {n: head.index(n) + 1 for n in ("Status", "Batch_ID", "Sent_Time")}
+        except Exception:
+            _HDR_CACHE[tab] = {"Status": 2, "Batch_ID": 3, "Sent_Time": 4}
+    return _HDR_CACHE[tab]
+
+
 def update_status(book, journal: str, rows: list[int], status: str,
                   batch_id: str = "", sent_time: str = "") -> None:
-    """Status/Batch_ID/Sent_Time (B:D) एक ही API कॉल में।"""
+    """Status/Batch_ID/Sent_Time — हेडर के असली कॉलम में, एक ही API कॉल में।"""
     if not rows:
         return
     if config.DRY_RUN:                      # dry-run में शीट में कुछ नहीं लिखा जाता
         return
-    ws = book.worksheet(config.EMAIL_TAB_FOR[journal])
-    data = [{"range": f"B{r}:D{r}", "values": [[status, batch_id, sent_time]]} for r in rows]
+    tab = config.EMAIL_TAB_FOR[journal]
+    ws = book.worksheet(tab)
+    cols = _status_cols(ws, tab)
+    data = []
+    for r in rows:
+        for name, val in (("Status", status), ("Batch_ID", batch_id), ("Sent_Time", sent_time)):
+            data.append({"range": f"{col_letter(cols[name])}{r}", "values": [[val]]})
     ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
