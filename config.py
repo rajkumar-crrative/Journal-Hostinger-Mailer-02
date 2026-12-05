@@ -96,13 +96,31 @@ def now_ist() -> str:
     return datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
+SLOT_WINDOW_MIN = int(os.getenv("SLOT_WINDOW_MINUTES", "120"))   # हर स्लॉट की विंडो: शुरू से इतने मिनट (2 घंटे)
+
+
+def _mins(hhmm: str) -> int:
+    h, m = str(hhmm).split(":")[:2]
+    return int(h) * 60 + int(m[:2])
+
+
+def slot_for_time(slots, ref: str | None = None):
+    """(क्रम, बीते_मिनट, विंडो_के_अंदर)। ref=None तो अभी का IST समय।
+    सक्रिय स्लॉट = वह जो सबसे ताज़ा शुरू हुआ (शुरू ≤ अभी)। अभी − शुरू < 120 मिनट हो तो विंडो के अंदर।
+    कोई सख़्त मिनट-मैच नहीं: 14:00 वाला स्लॉट 14:00 से 15:59 तक कभी भी चलाओ, वही स्लॉट चुना जाएगा।
+    विंडो के बाहर (जैसे रात 23:00) हो तो भी सबसे ताज़ा शुरू हुआ स्लॉट मिलता है (आधी रात पार करके भी)।"""
+    now = _mins(ref) if ref else (lambda d: d.hour * 60 + d.minute)(datetime.now(TZ))
+    best = min(range(len(slots)), key=lambda i: (now - _mins(slots[i])) % 1440)
+    elapsed = (now - _mins(slots[best])) % 1440
+    return best, elapsed, elapsed < SLOT_WINDOW_MIN
+
+
 def current_slot(now: datetime | None = None) -> str:
     env = os.getenv("SLOT")
     if env:
         return env
-    now = now or datetime.now(TZ)
-    mins = now.hour * 60 + now.minute
-    return min(SLOTS, key=lambda s: abs(int(s.split(":")[0]) * 60 + int(s.split(":")[1][:2]) - mins))
+    ref = now.strftime("%H:%M") if now else None
+    return SLOTS[slot_for_time(SLOTS, ref)[0]]
 
 
 def account_password(journal: str, email: str) -> str:
@@ -124,4 +142,4 @@ BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट 
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
 TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
 
-VERSION = "2026-12-04-H1"
+VERSION = "2026-12-05-H2"
