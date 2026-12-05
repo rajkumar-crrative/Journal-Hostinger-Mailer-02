@@ -91,15 +91,36 @@ def pending_emails(book, journal: str, limit: int, exclude: set | None = None) -
     return out
 
 
+_HDR_CACHE: dict = {}
+
+
+def _status_cols(ws, tab: str) -> dict:
+    """टैब के हेडर से Status / Batch_ID / Sent_Time के कॉलम (1-आधारित)। न मिलें तो पुराना B,C,D।
+    इससे ARP_RPA_Emails (Email|Status|Batch_ID|Sent_Time|Email_Check) और PCR_Emails
+    (Email|Email_Check|Status|Batch_ID|Sent_Time) दोनों बिना शीट बदले सही चलते हैं।"""
+    if tab not in _HDR_CACHE:
+        try:
+            head = [h.strip() for h in ws.row_values(1)]
+            _HDR_CACHE[tab] = {n: head.index(n) + 1 for n in ("Status", "Batch_ID", "Sent_Time")}
+        except Exception:
+            _HDR_CACHE[tab] = {"Status": 2, "Batch_ID": 3, "Sent_Time": 4}
+    return _HDR_CACHE[tab]
+
+
 def update_status(book, journal: str, rows: list[int], status: str,
                   batch_id: str = "", sent_time: str = "") -> None:
-    """Status/Batch_ID/Sent_Time (B:D) एक ही API कॉल में।"""
+    """Status/Batch_ID/Sent_Time — हेडर के असली कॉलम में, एक ही API कॉल में।"""
     if not rows:
         return
     if config.DRY_RUN:                      # dry-run में शीट में कुछ नहीं लिखा जाता
         return
-    ws = book.worksheet(config.EMAIL_TAB_FOR[journal])
-    data = [{"range": f"B{r}:D{r}", "values": [[status, batch_id, sent_time]]} for r in rows]
+    tab = config.EMAIL_TAB_FOR[journal]
+    ws = book.worksheet(tab)
+    cols = _status_cols(ws, tab)
+    data = []
+    for r in rows:
+        for name, val in (("Status", status), ("Batch_ID", batch_id), ("Sent_Time", sent_time)):
+            data.append({"range": f"{col_letter(cols[name])}{r}", "values": [[val]]})
     ws.batch_update(data, value_input_option="USER_ENTERED")
 
 
