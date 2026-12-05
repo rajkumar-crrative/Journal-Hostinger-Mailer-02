@@ -213,17 +213,19 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
 def run_slot(book, a) -> None:
     from core import accounts, delivery, matter, report as rep, safety, sheets, subjects
     sheet_slots = sheets.slot_list(book)
-    config.SLOTS = tuple(sheet_slots)                        # स्लॉट शीट (Time_Slots_Schedule) से तय
-    slot = a.slot or config.current_slot()
-    if slot in sheet_slots:
+    slot = (a.slot or "").strip()
+    if slot and ":" in slot:                                 # "8:00" → "08:00"
+        h, m = slot.split(":", 1)
+        slot = f"{int(h):02d}:{int(m):02d}"
+    if slot and slot in sheet_slots:                         # ठीक स्लॉट-समय दिया (जैसे cron से 14:00) → वही स्लॉट
         slot_idx = sheet_slots.index(slot)
-    elif slot in config.DEFAULT_SLOTS and len(sheet_slots) == len(config.DEFAULT_SLOTS):
-        slot_idx = config.DEFAULT_SLOTS.index(slot)          # 06/08/10/12 → शीट के 1/2/3/4 वाले स्लॉट का क्रम
-        log(f"स्लॉट {slot} शीट के समयों ({', '.join(sheet_slots)}) में नहीं — क्रम {slot_idx + 1} वाली पंक्ति ली")
-    else:
-        mins = lambda s: int(s[:2]) * 60 + int(s[3:5])
-        slot_idx = min(range(len(sheet_slots)), key=lambda i: abs(mins(sheet_slots[i]) - mins(slot)))
-        log(f"स्लॉट {slot} शीट में नहीं — सबसे नज़दीकी {sheet_slots[slot_idx]} का क्रम लिया")
+    else:                                                    # खाली या स्लॉट-समय से अलग (देर/मैनुअल रन) → 2 घंटे की विंडो से सक्रिय स्लॉट
+        ref = slot or None
+        slot_idx, elapsed, inside = config.slot_for_time(sheet_slots, ref)
+        shown = ref or config.now_ist_dt().strftime("%H:%M")
+        slot = sheet_slots[slot_idx]
+        log(f"रन-समय {shown} → सक्रिय स्लॉट {slot} (क्रम {slot_idx + 1}); शुरू हुए {elapsed // 60} घं {elapsed % 60} मि, "
+            + ("2 घंटे की विंडो के अंदर" if inside else "विंडो के बाहर — सबसे ताज़ा शुरू हुआ स्लॉट लिया"))
     month = config.month_label()
     report = rep.Report(a.mode, slot, month)
     if config.BOUNCE_CLEAN:                                  # खराब ईमेल पहले हटाओ, फिर नई चुनो
