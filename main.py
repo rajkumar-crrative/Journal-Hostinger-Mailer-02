@@ -154,7 +154,19 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
         book = book_factory()
         if slot_idx is None:
             slot_idx = config.SLOTS.index(slot) if slot in config.SLOTS else 0
-        primary = slot_idx % len(accs)      # इस स्लॉट का अकाउंट: 09→पहला, 12→दूसरा, 15→तीसरा, 18→फिर पहला
+        wrong = [x.email for x in accs if not x.email.lower().endswith("@" + config.JOURNAL_DOMAIN.get(journal, "?"))]
+        if wrong:                                            # गलत जर्नल की ID लगी हो तो उस जर्नल से कुछ नहीं जाएगा
+            log(f"[गलती] {journal}: Hostinger_Accounts में ये ID इस जर्नल की नहीं हैं: {', '.join(wrong)} — {journal} रोका")
+            report.fail(journal, 0, f"{journal}: गलत ID {', '.join(wrong)} (Hostinger_Accounts जाँचो)")
+            return
+        primary = config.primary_account(journal, slot, slot_idx, accs)
+        if primary is None:                                  # तय ID Active सूची में नहीं → दूसरी ID नहीं लगाएँगे
+            want = config.SLOT_ACCOUNTS.get(slot, {}).get(journal)
+            log(f"[गलती] {journal}: स्लॉट {slot} की तय ID '{want}@{config.JOURNAL_DOMAIN[journal]}' Hostinger_Accounts में Active नहीं — {journal} रोका")
+            report.fail(journal, 0, f"{journal}: तय ID {want}@{config.JOURNAL_DOMAIN[journal]} Active नहीं")
+            return
+        if not config.ALLOW_ACCOUNT_FALLBACK:                # सिर्फ़ तय ID; बंद/थ्रॉटल हो तो दूसरे स्लॉट की ID नहीं, जर्नल रुकेगा
+            accs, primary = [accs[primary]], 0
         rot = accounts.Rotator(accs, primary)
         log(f"  {journal}: स्लॉट {slot} का अकाउंट = {accs[primary].email} (सारे ड्राफ़्ट इसी से)")
         subj = itertools.cycle(subj_list)
@@ -180,12 +192,22 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
                 if not safety.within_daily_cap(acc.sent, len(emails)):
                     acc.disabled, acc.note = True, "दैनिक सीमा"
                     continue
-                sheets.update_status(book, journal, rows, config.ST_SENDING, batch, config.now_ist())  # दावा
-                res = delivery.deliver(acc, emails, subject, html, mode)
+                try:
+                    sheets.update_status(book, journal, rows, config.ST_SENDING, batch, config.now_ist())  # दावा
+                    res = delivery.deliver(acc, emails, subject, html, mode)
+                except Exception as e:                       # भेजने से पहले की अनजानी गलती → ईमेल "Sending" में अटकें नहीं
+                    try:
+                        sheets.update_status(book, journal, rows, config.ST_PENDING, "", "")
+                    except Exception:
+                        pass
+                    log(f"[गलती] {journal} {batch}: डिलीवरी से पहले अनजानी गलती — {len(rows)} ईमेल Pending में लौटाईं, {journal} रोका: {str(e)[:120]}")
+                    report.fail(journal, 0, f"{journal} {batch}: अनजानी गलती — {str(e)[:120]}")
+                    return
                 ok_n, bad_n = _apply(book, sheets, journal, rows, emails, res, mode, batch)
                 log(f"  {journal} {batch} | {acc.email} | {len(emails)} BCC | {res.outcome} "
                     f"(गए {ok_n}, विफल {bad_n}) {res.note}\n      विषय: {subject}\n      बॉडी: {body_peek(html)}")
                 if res.outcome == "done":
+                    report.use_id(journal, acc.email)
                     acc.sent += len(emails)
                     report.ok(journal, ok_n, draft=True)
                     if bad_n:
@@ -212,7 +234,7 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
 
 def run_slot(book, a) -> None:
     from core import accounts, delivery, matter, report as rep, safety, sheets, subjects
-    sheet_slots = sheets.slot_list(book)
+    sheet_slots = list(config.SLOTS)                         # स्लॉट-समय सीधे कोड/Variable से — शीट के समय पर निर्भर नहीं
     slot = (a.slot or "").strip()
     if slot and ":" in slot:                                 # "8:00" → "08:00"
         h, m = slot.split(":", 1)
@@ -269,6 +291,10 @@ def run_slot(book, a) -> None:
         return
 
     log(f"स्लॉट {slot} | मोड={a.mode} | जर्नल: " + ", ".join(f"{j}={len(g)} ड्राफ़्ट" for j, g, *_ in jobs))
+    log(f"इस स्लॉट ({slot}) में किस जर्नल का मेल किस ID से जाएगा:")
+    for j, g, h, sl, accs in jobs:
+        pi = config.primary_account(j, slot, slot_idx, accs)
+        log(f"   {j:6} → {accs[pi].email if pi is not None else '⚠ तय ID Active नहीं'}   ({len(g)} ड्राफ़्ट × 50)")
     deadline = time.time() + config.MAX_RUN_MINUTES * 60
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:    # तीनों जर्नल एक साथ (अलग अकाउंट, अलग थ्रेड)
         futs = [ex.submit(journal_worker, j, g, a.mode, slot, month, report, deadline, h, sl, accs,
