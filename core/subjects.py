@@ -1,5 +1,6 @@
 """Safe_Subject_Bank से सब्जेक्ट: {MONTH} भरना, जाँच, रोटेशन।"""
 import itertools
+import re
 
 import config
 from core import safety, sheets
@@ -8,7 +9,8 @@ _cycles: dict[str, itertools.cycle] = {}
 
 
 def _fill(t: str, month: str) -> str:
-    return str(t or "").replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month).strip()
+    t = re.sub(r"[\r\n\t]+", " ", str(t or ""))                 # नई-लाइन/टैब से मेल-हेडर टूटता है
+    return t.replace("{MONTH_UPPER}", month.upper()).replace("{MONTH}", month).strip()
 
 
 def _templates(book, journal: str) -> list[str]:
