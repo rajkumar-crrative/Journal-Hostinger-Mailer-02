@@ -9,6 +9,7 @@ class Report:
         self.mode, self.slot, self.month = mode, slot, month
         self.stats = defaultdict(lambda: {"ok": 0, "fail": 0, "drafts": 0})
         self.notes: list[str] = []
+        self.ids = defaultdict(list)          # जर्नल → जिन ID से मेल गए
         self._lock = threading.Lock()
 
     def ok(self, journal, n=1, draft=False):
@@ -22,15 +23,20 @@ class Report:
             if why:
                 self.notes.append(f"{journal}: {why}")
 
+    def use_id(self, journal, email):
+        with self._lock:
+            if email not in self.ids[journal]:
+                self.ids[journal].append(email)
+
     def note(self, text):
         with self._lock:
             self.notes.append(text)
 
     def render(self) -> str:
         lines = [f"## रिपोर्ट — मोड={self.mode}, स्लॉट={self.slot}, महीना={self.month}",
-                 "| जर्नल | सफल | विफल | ड्राफ़्ट |", "|---|---|---|---|"]
+                 "| जर्नल | भेजने वाली ID | सफल | विफल | ड्राफ़्ट |", "|---|---|---|---|---|"]
         for j, s in self.stats.items():
-            lines.append(f"| {j} | {s['ok']} | {s['fail']} | {s['drafts']} |")
+            lines.append(f"| {j} | {', '.join(self.ids.get(j, [])) or '-'} | {s['ok']} | {s['fail']} | {s['drafts']} |")
         lines += [f"- {n}" for n in self.notes]
         return "\n".join(lines)
 
