@@ -27,6 +27,7 @@ COL_EMAIL_CHECK = "Email_Check"
 JOURNALS = ("IJRPA", "IJARP", "PCR")
 EMAIL_TAB_FOR = {"IJRPA": TAB_ARP_RPA, "IJARP": TAB_ARP_RPA, "PCR": TAB_PCR}
 ACCOUNT_COUNT = {"IJRPA": 3, "IJARP": 3, "PCR": 2}
+JOURNAL_DOMAIN = {"IJRPA": "ijrpa.com", "IJARP": "ijarp.com", "PCR": "pcrjournal.com"}   # जर्नल की ID इसी डोमेन की होनी चाहिए
 PHARMA_ONLY_JOURNAL = "PCR"          # pharmacy/medical सिर्फ़ PCR के लिए
 
 ST_PENDING, ST_DRAFT, ST_SENT = "Pending", "Draft_Created", "Sent"
@@ -53,6 +54,30 @@ OWN_EMAILS = frozenset(e.lower() for e in (
     "editor@ijarp.com", "admin@ijarp.com", "editorial@ijarp.com",
     "editor@pcrjournal.com", "editorial@pcrjournal.com")) | frozenset(
     x.strip().lower() for x in os.getenv("OWN_EXTRA", "").split(",") if x.strip())
+
+
+# कौन-सा जर्नल किस स्लॉट में किस ID (@ से पहले का नाम) से भेजेगा — शीट के क्रम पर निर्भर नहीं, सीधे यहीं तय।
+SLOT_ACCOUNTS = {
+    "14:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editor"},
+    "16:00": {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},
+    "18:00": {"IJRPA": "editor", "IJARP": "editor", "PCR": "editor"},
+    "20:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editorial"},
+}
+
+
+def primary_account(journal: str, slot: str, slot_idx: int, accs: list):
+    """इस स्लॉट में इस जर्नल की ID का स्थान accs में। तय ID सूची में न हो तो None (दूसरी ID नहीं लगाते)।
+    स्लॉट तालिका में न हो (SLOT_TIMES बदला हो) तभी पुराना क्रम-आधारित नियम।"""
+    want = SLOT_ACCOUNTS.get(slot, {}).get(journal)
+    if want is None:
+        return slot_idx % len(accs)
+    for i, a in enumerate(accs):
+        if a.email.split("@")[0].strip().lower() == want:
+            return i
+    return None
+
+
+ALLOW_ACCOUNT_FALLBACK = os.getenv("ALLOW_ACCOUNT_FALLBACK", "0") == "1"   # 0 = तय ID बंद/थ्रॉटल हो तो जर्नल रुके, दूसरी ID नहीं लगेगी; 1 = पुराना बैकअप-नियम
 
 
 def is_own(email: str) -> bool:
@@ -142,4 +167,4 @@ BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट 
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
 TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
 
-VERSION = "2026-12-05-H2"
+VERSION = "2026-12-07-H5"
