@@ -62,11 +62,14 @@ FROM_GROUPS = {
     "editor@pcrjournal.com": ["editor@pcrjournal.com", "admin@pcrjournal.com", "editors@pcrjournal.com", "publication@pcrjournal.com", "publisher@pcrjournal.com"],
     "editorial@pcrjournal.com": ["editorial@pcrjournal.com", "information@pcrjournal.com", "informing@pcrjournal.com", "submit@pcrjournal.com", "submition@pcrjournal.com"],
 }
+ALIAS_FROM = os.getenv("ALIAS_FROM", "1") == "1"                    # 0 = रोटेशन बंद, पहले की तरह सिर्फ़ लॉगिन ID From में
 ALIAS_FALLBACK_TO_MAIN = os.getenv("ALIAS_FALLBACK_TO_MAIN", "1") == "1"   # सर्वर alias-From ठुकराए तो उसी ड्राफ़्ट को मुख्य ID से भेजो
 
 
 def from_ids(main_email: str) -> list:
     """इस मुख्य लॉगिन ID की From IDs (रोटेशन की सूची)। ग्रुप न मिले तो सिर्फ़ मुख्य ID।"""
+    if not ALIAS_FROM:
+        return [str(main_email).strip()]
     return list(FROM_GROUPS.get(str(main_email).strip().lower(), [str(main_email).strip()]))
 
 # हमारे अपने 8 अकाउंट — इन पर कभी कोई मेल नहीं जाएगा (To/Bcc/लिफ़ाफ़ा, कहीं नहीं)। और जोड़ने हों तो Variable OWN_EXTRA = a@x.com,b@y.com
@@ -189,4 +192,4 @@ BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट 
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
 TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
 
-VERSION = "2026-12-17-H6"
+VERSION = "2026-12-17-H7"
