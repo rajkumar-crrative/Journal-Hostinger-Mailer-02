@@ -16,7 +16,7 @@ class Result:
     disable_account: bool = False
     note: str = ""
     msg: object = None
-    from_used: str = ""                      # असल में From में कौन सी ID गई
+    sender: str = ""             # असल में जिस From ID से गया
 
 
 def body_problem(subject: str, html: str) -> str:
@@ -31,17 +31,8 @@ def body_problem(subject: str, html: str) -> str:
     return ""
 
 
-_BAD_ALIAS: set = set()                       # इस रन में सर्वर ने जिन From IDs को ठुकराया — दोबारा कोशिश नहीं
-
-
-def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
-            recipients_in_to: bool = False, from_addr: str = "") -> Result:
-    """from_addr = इस ड्राफ़्ट की From ID (रोटेशन से); खाली = लॉगिन ID। लॉगिन/SMTP/IMAP हमेशा acc की ही।
-    सर्वर ने From ID (alias) ठुकराई तो वही ड्राफ़्ट उसी अकाउंट की मुख्य ID से, और रिपोर्ट में साफ़ लिखा।"""
-    sender = (from_addr or acc.email).strip()
-    pre = ""
-    if sender.lower() != acc.email.lower() and sender.lower() in _BAD_ALIAS:
-        pre, sender = f"[{sender} पहले ठुकराई गई थी → मुख्य ID से] ", acc.email
+def _deliver_one(acc, recipients: list[str], subject: str, html: str, mode: str,
+                 recipients_in_to: bool, sender: str) -> Result:
     recipients = [r for r in recipients if not config.is_own(r)]     # दूसरी सुरक्षा: अपने अकाउंट पर कभी नहीं
     if not recipients:
         return Result("revert", note="भेजा नहीं — कोई वैध प्राप्तकर्ता नहीं बचा")
@@ -49,13 +40,16 @@ def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
     if bad:                                               # बॉडी में matter न हो तो कभी मत भेजो
         return Result("revert", note=f"भेजा नहीं — {bad}")
     if config.DRY_RUN:
-        return Result("done", note="dry-run: कुछ नहीं बनाया/भेजा", from_used=sender)
+        return Result("done", note="dry-run: कुछ नहीं बनाया/भेजा")
     msg = draft_imap.build_message(sender, recipients, subject, html, recipients_in_to)
 
     if mode == "draft":                                   # सिर्फ़ ड्राफ़्ट, भेजना नहीं
         try:
-            draft_imap.create_draft(acc, recipients, subject, html, sender)
-            return Result("done", msg=msg, from_used=sender, note=pre.strip())
+            if sender.lower() == acc.email.lower():
+                draft_imap.create_draft(acc, recipients, subject, html)
+            elif not draft_imap.save_draft(acc, msg):          # alias From वाला ड्राफ़्ट
+                return Result("revert", note="ड्राफ़्ट सेव विफल")
+            return Result("done", msg=msg)
         except Exception as e:
             return Result("revert", note=f"ड्राफ़्ट सेव विफल: {e}")
 
@@ -63,13 +57,6 @@ def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
     try:
         refused = send_smtp.send(acc, msg, recipients)
     except send_smtp.SendError as e:
-        if e.kind == "alias" and sender.lower() != acc.email.lower():
-            if drafted:
-                draft_imap.finalize_sent(acc, msg, remove_draft=True, save_sent=False)
-            _BAD_ALIAS.add(sender.lower())
-            r = deliver(acc, recipients, subject, html, mode, recipients_in_to, "")
-            r.note = f"alias {sender} सर्वर ने ठुकराई → मुख्य ID {acc.email} से गया; " + (r.note or "")
-            return r
         if drafted and e.kind in ("account", "retry", "batch_failed"):
             draft_imap.finalize_sent(acc, msg, remove_draft=True, save_sent=False)   # बेकार ड्राफ़्ट हटाओ
         if e.kind == "account":
@@ -81,5 +68,22 @@ def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
         return Result("unknown", note=e.detail)
 
     fin = draft_imap.finalize_sent(acc, msg, remove_draft=drafted)
-    note = pre + ("" if fin["sent_saved"] else "Sent-कॉपी नहीं बनी")
-    return Result("done", refused=refused, msg=msg, note=note.strip(), from_used=sender)
+    note = "" if fin["sent_saved"] else "Sent-कॉपी नहीं बनी"
+    return Result("done", refused=refused, msg=msg, note=note)
+
+
+def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
+            recipients_in_to: bool = False, from_addr: str | None = None) -> Result:
+    """from_addr = इस ड्राफ़्ट की From ID (alias)। न दो तो मुख्य ID (पहले जैसा)। लॉगिन हमेशा मुख्य ID से।
+    सर्वर alias-From ठुकराए (भेजने वाला ठुकराया) तो वही ड्राफ़्ट एक बार मुख्य ID से भेजा जाता है और नोट में लिखा जाता है।"""
+    sender = (from_addr or acc.email).strip()
+    res = _deliver_one(acc, recipients, subject, html, mode, recipients_in_to, sender)
+    if (sender.lower() != acc.email.lower() and config.ALIAS_FALLBACK_TO_MAIN and res.outcome == "revert"
+            and res.disable_account and res.note.startswith("भेजने वाला ठुकराया")):
+        res2 = _deliver_one(acc, recipients, subject, html, mode, recipients_in_to, acc.email)
+        res2.note = f"alias {sender} सर्वर ने ठुकराई → मुख्य ID से भेजा। {res2.note}".strip()
+        res2.sender = acc.email
+        return res2
+    if not res.sender:
+        res.sender = sender
+    return res
