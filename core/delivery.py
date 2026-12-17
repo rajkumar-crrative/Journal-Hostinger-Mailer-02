@@ -17,6 +17,7 @@ class Result:
     note: str = ""
     msg: object = None
     sender: str = ""             # असल में जिस From ID से गया
+    alias_rejected: bool = False  # सर्वर ने From alias ठुकराई (मेल गया नहीं)
 
 
 def body_problem(subject: str, html: str) -> str:
@@ -57,6 +58,10 @@ def _deliver_one(acc, recipients: list[str], subject: str, html: str, mode: str,
     try:
         refused = send_smtp.send(acc, msg, recipients)
     except send_smtp.SendError as e:
+        if e.kind == "alias":                              # From alias ठुकराई गई: मेल गया नहीं — wrapper मुख्य ID से दोबारा भेजेगा
+            if drafted:
+                draft_imap.finalize_sent(acc, msg, remove_draft=True, save_sent=False)
+            return Result("revert", note=e.detail, alias_rejected=True)
         if drafted and e.kind in ("account", "retry", "batch_failed"):
             draft_imap.finalize_sent(acc, msg, remove_draft=True, save_sent=False)   # बेकार ड्राफ़्ट हटाओ
         if e.kind == "account":
@@ -72,18 +77,29 @@ def _deliver_one(acc, recipients: list[str], subject: str, html: str, mode: str,
     return Result("done", refused=refused, msg=msg, note=note)
 
 
+_BAD_ALIAS: set = set()                       # इस रन में सर्वर ने जिन From IDs को ठुकराया — दोबारा कोशिश नहीं
+
+
 def deliver(acc, recipients: list[str], subject: str, html: str, mode: str,
             recipients_in_to: bool = False, from_addr: str | None = None) -> Result:
     """from_addr = इस ड्राफ़्ट की From ID (alias)। न दो तो मुख्य ID (पहले जैसा)। लॉगिन हमेशा मुख्य ID से।
-    सर्वर alias-From ठुकराए (भेजने वाला ठुकराया) तो वही ड्राफ़्ट एक बार मुख्य ID से भेजा जाता है और नोट में लिखा जाता है।"""
+    सर्वर alias-From ठुकराए तो वही ड्राफ़्ट एक बार मुख्य ID से भेजा जाता है, नोट में लिखा जाता है,
+    और वही alias इस रन में दोबारा नहीं आज़माई जाती।"""
     sender = (from_addr or acc.email).strip()
+    pre = ""
+    if sender.lower() != acc.email.lower() and sender.lower() in _BAD_ALIAS:
+        pre, sender = f"[{sender} पहले ठुकराई गई थी → मुख्य ID से] ", acc.email
     res = _deliver_one(acc, recipients, subject, html, mode, recipients_in_to, sender)
-    if (sender.lower() != acc.email.lower() and config.ALIAS_FALLBACK_TO_MAIN and res.outcome == "revert"
-            and res.disable_account and res.note.startswith("भेजने वाला ठुकराया")):
+    rejected = res.alias_rejected or (res.outcome == "revert" and res.disable_account
+                                      and res.note.startswith("भेजने वाला ठुकराया"))
+    if sender.lower() != acc.email.lower() and config.ALIAS_FALLBACK_TO_MAIN and rejected:
+        _BAD_ALIAS.add(sender.lower())
         res2 = _deliver_one(acc, recipients, subject, html, mode, recipients_in_to, acc.email)
         res2.note = f"alias {sender} सर्वर ने ठुकराई → मुख्य ID से भेजा। {res2.note}".strip()
         res2.sender = acc.email
         return res2
+    if pre:
+        res.note = (pre + (res.note or "")).strip()
     if not res.sender:
         res.sender = sender
     return res
