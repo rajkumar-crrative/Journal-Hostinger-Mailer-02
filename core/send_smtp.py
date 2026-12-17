@@ -2,11 +2,10 @@
   account      → अकाउंट में दिक्कत (लॉगिन/थ्रॉटल/spam-block): मेल गया नहीं, अकाउंट रोको
   retry        → अस्थायी दिक्कत, मेल गया नहीं: बाद में दोबारा
   batch_failed → सर्वर ने मेल ठुकराया (स्थायी)
-  alias        → From में लगी alias/ID सर्वर को मंज़ूर नहीं (मेल गया नहीं): मुख्य ID से दोबारा
+  alias        → From में लगी alias/ID सर्वर को मंज़ूर नहीं (5xx, मेल गया नहीं): मुख्य ID से दोबारा
   unknown      → भेजने के बीच कनेक्शन टूटा: पता नहीं गया या नहीं (दोबारा मत भेजो)"""
 import copy
 import io
-import re
 import smtplib
 import time
 from email.generator import BytesGenerator
@@ -65,12 +64,11 @@ def _once(acc, msg: EmailMessage, recipients: list[str]) -> dict:
     except Exception as e:
         raise SendError("retry", f"कनेक्ट विफल: {e}", safe=True)
     stage = "mail"
-    alias_hdr = msg["From"].strip().lower() != acc.email.strip().lower()
+    alias = False
     try:
         data = _flatten(msg)
         alias = msg["From"].strip().lower() != acc.email.strip().lower()      # From में लॉगिन से अलग ID (alias)
-        env = acc.email if (alias and config.ALIAS_ENVELOPE == "login") else msg["From"]
-        code, resp = conn.mail(env)
+        code, resp = conn.mail(msg["From"])
         if code != 250:
             if alias and 500 <= code < 600:                  # सर्वर को From ID (alias) मंज़ूर नहीं — मेल गया नहीं
                 raise SendError("alias", f"From ID {msg['From']} ठुकराई {code}: {(resp or b'').decode('utf-8', 'ignore')}")
@@ -88,18 +86,8 @@ def _once(acc, msg: EmailMessage, recipients: list[str]) -> dict:
                 refused[r] = f"{code} {text}"
         if ok == 0:
             raise SendError("batch_failed", f"सब प्राप्तकर्ता ठुकराए: {list(refused.values())[:1]}")
-        stage = "data_cmd"
-        code, resp = conn.docmd("DATA")                      # "DATA" कमांड और 354 जवाब — यहाँ तक मेल गया नहीं माना जाता
-        if code != 354:
-            raise smtplib.SMTPDataError(code, resp)
-        stage = "data"                                       # यहाँ से बॉडी भेजना शुरू: अब टूटे तो पता नहीं गया या नहीं
-        q = re.sub(rb"(?m)^\.", b"..", data)
-        if q[-2:] != b"\r\n":
-            q += b"\r\n"
-        conn.send(q + b".\r\n")
-        code, resp = conn.getreply()
-        if code != 250:
-            raise smtplib.SMTPDataError(code, resp)
+        stage = "data"
+        conn.data(data)
         return refused
     except SendError:
         raise
@@ -107,7 +95,7 @@ def _once(acc, msg: EmailMessage, recipients: list[str]) -> dict:
         raise SendError("account", f"भेजने वाला ठुकराया: {e}")
     except smtplib.SMTPDataError as e:
         code, text = e.smtp_code, (e.smtp_error or b"").decode("utf-8", "ignore")
-        if code >= 500 and alias_hdr and any(w in text.lower() for w in ALIAS_WORDS):
+        if code >= 500 and alias and any(w in text.lower() for w in ALIAS_WORDS):
             raise SendError("alias", f"From ID {msg['From']} DATA पर ठुकराई {code}: {text}")     # 5xx = मेल गया नहीं
         if _is_throttle(code, text):
             raise SendError("account", f"थ्रॉटल/ब्लॉक {code}: {text}")
@@ -116,7 +104,7 @@ def _once(acc, msg: EmailMessage, recipients: list[str]) -> dict:
         text = (e.smtp_error or b"").decode("utf-8", "ignore")
         raise SendError("account" if _is_throttle(e.smtp_code, text) else "retry", f"{e.smtp_code}: {text}")
     except Exception as e:                       # कनेक्शन टूटा / टाइमआउट
-        if stage in ("mail", "rcpt", "data_cmd"):    # बॉडी भेजना शुरू ही नहीं हुआ → मेल गया नहीं, सुरक्षित दोबारा
+        if stage in ("mail", "rcpt"):            # DATA शुरू ही नहीं हुआ → मेल गया नहीं, सुरक्षित दोबारा
             raise SendError("retry", f"कनेक्शन टूटा ({stage} चरण, मेल गया नहीं): {e}", safe=True)
         raise SendError("unknown", f"भेजते समय (DATA) टूटा: {e}")
     finally:
@@ -130,20 +118,13 @@ def send(acc, msg: EmailMessage, recipients: list[str]) -> dict:
     """भेजो। लौटाता है {ठुकराया_गया_ईमेल: कारण}। अस्थायी कनेक्ट-दिक्कत पर थोड़ी देर रुककर दोबारा।"""
     if config.DRY_RUN:
         return {}
-    last, data_retried = None, 0
-    attempt = 0
-    while True:
+    last = None
+    for attempt in range(config.SMTP_RETRIES + 1):
         try:
             return _once(acc, msg, recipients)
         except SendError as e:
             last = e
-            if e.kind == "unknown" and data_retried < config.DATA_RETRY:
-                # बॉडी भेजते समय कनेक्शन टूटा। वही मेल (वही Message-ID) एक बार दोबारा: Gmail आदि एक ही Message-ID का दोहराव हटा देते हैं
-                data_retried += 1
-                print(f"[SMTP] {acc.email}: बॉडी भेजते समय कनेक्शन टूटा — {config.DATA_RETRY_WAIT} सेकंड रुककर वही मेल (वही Message-ID) दोबारा", flush=True)
-                time.sleep(config.DATA_RETRY_WAIT)
-                continue
-            if not e.safe or attempt >= config.SMTP_RETRIES:
+            if not e.safe or attempt == config.SMTP_RETRIES:
                 raise
-            attempt += 1
-            time.sleep(20 * attempt)
+            time.sleep(20 * (attempt + 1))
+    raise last
