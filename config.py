@@ -1,4 +1,4 @@
-"""केंद्रीय सेटिंग्स। कोई secret यहाँ हार्डकोड नहीं — सब .env / GitHub Secrets से।"""
+# केंद्रीय सेटिंग्स — कोई secret यहाँ हार्डकोड नहीं, सब GitHub Secrets / Variables से।
 import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -27,6 +27,7 @@ COL_EMAIL_CHECK = "Email_Check"
 JOURNALS = ("IJRPA", "IJARP", "PCR")
 EMAIL_TAB_FOR = {"IJRPA": TAB_ARP_RPA, "IJARP": TAB_ARP_RPA, "PCR": TAB_PCR}
 ACCOUNT_COUNT = {"IJRPA": 3, "IJARP": 3, "PCR": 2}
+JOURNAL_DOMAIN = {"IJRPA": "ijrpa.com", "IJARP": "ijarp.com", "PCR": "pcrjournal.com"}   # जर्नल की ID इसी डोमेन की होनी चाहिए
 PHARMA_ONLY_JOURNAL = "PCR"          # pharmacy/medical सिर्फ़ PCR के लिए
 
 ST_PENDING, ST_DRAFT, ST_SENT = "Pending", "Draft_Created", "Sent"
@@ -41,70 +42,68 @@ def _slots_from_env():
         if ":" in p:
             h, m = p.split(":", 1)
             out.append(f"{int(h):02d}:{int(m):02d}")
-    return tuple(out) or ("06:00", "08:00", "10:00", "12:00")
+    return tuple(out) or ("14:00", "16:00", "18:00", "20:00")
 
 
 SLOTS = _slots_from_env()
 DEFAULT_SLOTS = SLOTS                       # शीट न पढ़ पाए तो यही; शीट के स्लॉट इन्हें बदल देते हैं
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Asia/Kolkata"))
-# 5-ID "From" रोटेशन: हर लॉगिन ID (ग्रुप) के साथ जुड़ी From IDs (मुख्य + aliases)। ड्राफ़्ट 1 → पहली ID, ड्राफ़्ट 2 → दूसरी …
-# 4 ID वाले ग्रुप में 5वाँ ड्राफ़्ट फिर पहली ID से। लॉगिन/SMTP/IMAP हमेशा ग्रुप की मुख्य (लॉगिन) ID से ही होता है।
+
+# 5-ID "From" रोटेशन: मुख्य लॉगिन ID → उससे जुड़ी From IDs (पहली = मुख्य ID)। लॉगिन/पासवर्ड सिर्फ़ मुख्य ID का रहता है।
+# स्रोत: आपके Hostinger "From" ड्रॉपडाउन स्क्रीनशॉट। (IJRPA editor@ में स्क्रीनशॉट पर पहली ID का नाम "editorial@" दिखता है,
+# पर असली पता editor@ijrpa.com है और editorial@ अलग ग्रुप-3 का लॉगिन है — इसलिए ग्रुप-1 में 4 ID रखी हैं।)
 FROM_GROUPS = {
-    "IJRPA": {
-        "editor@ijrpa.com":    ("editorial@ijrpa.com", "editor@ijrpa.com", "editors@ijrpa.com", "information@ijrpa.com", "informing@ijrpa.com"),
-        "publisher@ijrpa.com": ("publisher@ijrpa.com", "info@ijrpa.com", "invitation@ijrpa.com", "journal@ijrpa.com"),
-        "editorial@ijrpa.com": ("editorial@ijrpa.com", "article@ijrpa.com", "editorials@ijrpa.com", "publication@ijrpa.com", "submition@ijrpa.com"),
-    },
-    "IJARP": {
-        "admin@ijarp.com":     ("admin@ijarp.com", "admins@ijarp.com", "article@ijarp.com", "publishing@ijarp.com"),
-        "editorial@ijarp.com": ("editorial@ijarp.com", "editorials@ijarp.com", "journal@ijarp.com", "manuscript@ijarp.com", "submition@ijarp.com"),
-        "editor@ijarp.com":    ("editor@ijarp.com", "information@ijarp.com", "informing@ijarp.com", "publisher@ijarp.com"),
-    },
-    "PCR": {
-        "editor@pcrjournal.com":    ("editor@pcrjournal.com", "admin@pcrjournal.com", "editors@pcrjournal.com", "publication@pcrjournal.com", "publisher@pcrjournal.com"),
-        "editorial@pcrjournal.com": ("editorial@pcrjournal.com", "information@pcrjournal.com", "informing@pcrjournal.com", "submit@pcrjournal.com", "submition@pcrjournal.com"),
-    },
+    "editor@ijrpa.com": ["editor@ijrpa.com", "editors@ijrpa.com", "information@ijrpa.com", "informing@ijrpa.com"],
+    "publisher@ijrpa.com": ["publisher@ijrpa.com", "info@ijrpa.com", "invitation@ijrpa.com", "journal@ijrpa.com"],
+    "editorial@ijrpa.com": ["editorial@ijrpa.com", "article@ijrpa.com", "editorials@ijrpa.com", "publication@ijrpa.com", "submition@ijrpa.com"],
+    "admin@ijarp.com": ["admin@ijarp.com", "admins@ijarp.com", "article@ijarp.com", "publishing@ijarp.com"],
+    "editorial@ijarp.com": ["editorial@ijarp.com", "editorials@ijarp.com", "journal@ijarp.com", "manuscript@ijarp.com", "submition@ijarp.com"],
+    "editor@ijarp.com": ["editor@ijarp.com", "information@ijarp.com", "informing@ijarp.com", "publisher@ijarp.com"],
+    "editor@pcrjournal.com": ["editor@pcrjournal.com", "admin@pcrjournal.com", "editors@pcrjournal.com", "publication@pcrjournal.com", "publisher@pcrjournal.com"],
+    "editorial@pcrjournal.com": ["editorial@pcrjournal.com", "information@pcrjournal.com", "informing@pcrjournal.com", "submit@pcrjournal.com", "submition@pcrjournal.com"],
 }
-ALIAS_FROM = os.getenv("ALIAS_FROM", "1") == "1"                  # 0 = रोटेशन बंद, पहले की तरह सिर्फ़ लॉगिन ID From में
-ALIAS_ENVELOPE = os.getenv("ALIAS_ENVELOPE", "from")              # from = लिफ़ाफ़ा भी From ID का | login = लिफ़ाफ़ा लॉगिन ID का
+ALIAS_FALLBACK_TO_MAIN = os.getenv("ALIAS_FALLBACK_TO_MAIN", "1") == "1"   # सर्वर alias-From ठुकराए तो उसी ड्राफ़्ट को मुख्य ID से भेजो
 
 
-def from_ids(journal: str, login: str) -> tuple:
-    """इस जर्नल के लॉगिन ID के ग्रुप की सारी From IDs (न मिले तो सिर्फ़ लॉगिन ID)।"""
-    ids = FROM_GROUPS.get(journal, {}).get(str(login).strip().lower())
-    return tuple(ids) if (ids and ALIAS_FROM) else (login,)
+def from_ids(main_email: str) -> list:
+    """इस मुख्य लॉगिन ID की From IDs (रोटेशन की सूची)। ग्रुप न मिले तो सिर्फ़ मुख्य ID।"""
+    return list(FROM_GROUPS.get(str(main_email).strip().lower(), [str(main_email).strip()]))
 
-
-def from_for_draft(journal: str, login: str, n: int) -> str:
-    """n = 0 से शुरू ड्राफ़्ट-क्रम। रोटेशन: n % ग्रुप-की-IDs।"""
-    ids = from_ids(journal, login)
-    return ids[n % len(ids)]
-
-
-# हमारे अपने 8 अकाउंट + उनकी सारी From IDs (aliases) — इन पर कभी कोई मेल नहीं जाएगा (To/Bcc/लिफ़ाफ़ा, कहीं नहीं)। और जोड़ने हों तो Variable OWN_EXTRA = a@x.com,b@y.com
-OWN_EMAILS = frozenset(a.lower() for g in FROM_GROUPS.values() for ids in g.values() for a in ids) | frozenset(e.lower() for e in (
+# हमारे अपने 8 अकाउंट — इन पर कभी कोई मेल नहीं जाएगा (To/Bcc/लिफ़ाफ़ा, कहीं नहीं)। और जोड़ने हों तो Variable OWN_EXTRA = a@x.com,b@y.com
+OWN_EMAILS = frozenset(e.lower() for e in (
     "editor@ijrpa.com", "Publisher@ijrpa.com", "editorial@ijrpa.com",
     "editor@ijarp.com", "admin@ijarp.com", "editorial@ijarp.com",
     "editor@pcrjournal.com", "editorial@pcrjournal.com")) | frozenset(
-    x.strip().lower() for x in os.getenv("OWN_EXTRA", "").split(",") if x.strip())
+    x.strip().lower() for x in os.getenv("OWN_EXTRA", "").split(",") if x.strip()) | frozenset(
+    a.lower() for ids in FROM_GROUPS.values() for a in ids)          # सारी alias From IDs भी अपनी — इन पर कभी मेल नहीं
+
+
+# कौन-सा जर्नल किस स्लॉट में किस ID (@ से पहले का नाम) से भेजेगा — शीट के क्रम पर निर्भर नहीं, सीधे यहीं तय।
+SLOT_ACCOUNTS = {
+    "14:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editor"},
+    "16:00": {"IJRPA": "editorial", "IJARP": "editorial", "PCR": "editorial"},
+    "18:00": {"IJRPA": "editor", "IJARP": "editor", "PCR": "editor"},
+    "20:00": {"IJRPA": "publisher", "IJARP": "admin", "PCR": "editorial"},
+}
+
+
+def primary_account(journal: str, slot: str, slot_idx: int, accs: list):
+    """इस स्लॉट में इस जर्नल की ID का स्थान accs में। तय ID सूची में न हो तो None (दूसरी ID नहीं लगाते)।
+    स्लॉट तालिका में न हो (SLOT_TIMES बदला हो) तभी पुराना क्रम-आधारित नियम।"""
+    want = SLOT_ACCOUNTS.get(slot, {}).get(journal)
+    if want is None:
+        return slot_idx % len(accs)
+    for i, a in enumerate(accs):
+        if a.email.split("@")[0].strip().lower() == want:
+            return i
+    return None
+
+
+ALLOW_ACCOUNT_FALLBACK = os.getenv("ALLOW_ACCOUNT_FALLBACK", "0") == "1"   # 0 = तय ID बंद/थ्रॉटल हो तो जर्नल रुके, दूसरी ID नहीं लगेगी; 1 = पुराना बैकअप-नियम
 
 
 def is_own(email: str) -> bool:
     return str(email).strip().lower() in OWN_EMAILS
-
-
-# हर स्लॉट (क्रम से) में हर जर्नल की तय भेजने वाली ID। 5वाँ स्लॉट हो तो फिर पहले से (क्रम % 4)।
-SLOT_ACCOUNTS = (
-    {"IJRPA": "editor@ijrpa.com",    "IJARP": "editor@ijarp.com",    "PCR": "editor@pcrjournal.com"},      # स्लॉट 1 (06:00)
-    {"IJRPA": "Publisher@ijrpa.com", "IJARP": "admin@ijarp.com",     "PCR": "editorial@pcrjournal.com"},   # स्लॉट 2 (08:00)
-    {"IJRPA": "editorial@ijrpa.com", "IJARP": "editorial@ijarp.com", "PCR": "editor@pcrjournal.com"},      # स्लॉट 3 (10:00)
-    {"IJRPA": "editor@ijrpa.com",    "IJARP": "editor@ijarp.com",    "PCR": "editorial@pcrjournal.com"},   # स्लॉट 4 (12:00)
-)
-STRICT_SLOT_ACCOUNT = os.getenv("STRICT_SLOT_ACCOUNT", "1") == "1"   # 1 = तय ID से न जा सके तो उस जर्नल को रोको, दूसरी ID से कभी नहीं
-
-
-def slot_account(slot_idx: int, journal: str):
-    return SLOT_ACCOUNTS[slot_idx % len(SLOT_ACCOUNTS)].get(journal)
 
 
 TO_COUNT = int(os.getenv("TO_COUNT", "10"))   # हर ड्राफ़्ट की 50 में से इतनी ईमेल To में, बाकी BCC में
@@ -120,8 +119,6 @@ DELAY_BATCH = (int(os.getenv("DELAY_BATCH_MIN", 120)), int(os.getenv("DELAY_BATC
 TEST_GAP = int(os.getenv("TEST_GAP_SECONDS", 60))                # टेस्ट मेल के बीच 1 मिनट
 MAX_RUN_MINUTES = int(os.getenv("MAX_RUN_MINUTES", 45))          # एक स्लॉट रन की अधिकतम अवधि
 SMTP_RETRIES = int(os.getenv("SMTP_RETRIES", 3))
-DATA_RETRY = int(os.getenv("DATA_RETRY", "1"))            # बॉडी भेजते समय कनेक्शन टूटे तो वही मेल (वही Message-ID) इतनी बार दोबारा; 0 = कभी नहीं
-DATA_RETRY_WAIT = int(os.getenv("DATA_RETRY_WAIT", "60"))   # दोबारा से पहले इंतज़ार (सेकंड)
 SAVE_DRAFT_BEFORE_SEND = os.getenv("SAVE_DRAFT_BEFORE_SEND", "1") == "1"
 MATTER_FONT_SCALE = float(os.getenv("MATTER_FONT_SCALE", 1.0))
 
@@ -146,42 +143,31 @@ def now_ist() -> str:
     return datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
-SLOT_WINDOW_MIN = int(os.getenv("SLOT_WINDOW_MIN", "120"))     # हर स्लॉट की विंडो (मिनट): शुरू होने से 2 घंटे तक वही स्लॉट एक्टिव
+SLOT_WINDOW_MIN = int(os.getenv("SLOT_WINDOW_MINUTES", "120"))   # हर स्लॉट की विंडो: शुरू से इतने मिनट (2 घंटे)
 
 
 def _mins(hhmm: str) -> int:
-    h, m = str(hhmm).strip().split(":")[:2]
+    h, m = str(hhmm).split(":")[:2]
     return int(h) * 60 + int(m[:2])
 
 
-def norm_slot(s: str) -> str:
-    """'6:00' / '06:00' / '6:0' → '06:00'"""
-    m = _mins(s)
-    return f"{m // 60:02d}:{m % 60:02d}"
-
-
-def slot_for_time(hhmm: str, slots=None) -> tuple[str, str]:
-    """किसी भी समय पर एक्टिव स्लॉट (स्लॉट, कारण)। सख़्त मिनट-मैच नहीं:
-    स्लॉट S की विंडो = [S, S+2 घंटे)। उस विंडो में कभी भी रन करो तो वही स्लॉट मिलता है।
-    विंडो ख़त्म हो चुकी हो तो भी सबसे हाल में शुरू हुआ स्लॉट; पहले स्लॉट से पहले का समय हो तो पहला स्लॉट।"""
-    slots = sorted(slots or SLOTS, key=_mins)
-    t = _mins(hhmm)
-    started = [s for s in slots if _mins(s) <= t]
-    if not started:
-        return slots[0], "पहले स्लॉट से पहले का समय — पहला स्लॉट लिया"
-    s = started[-1]
-    late = t - _mins(s)
-    if late < SLOT_WINDOW_MIN:
-        return s, f"स्लॉट {s} की विंडो चालू ({late} मिनट देर से)"
-    return s, f"स्लॉट {s} की विंडो ख़त्म ({late} मिनट बाद) — फिर भी वही स्लॉट लिया"
+def slot_for_time(slots, ref: str | None = None):
+    """(क्रम, बीते_मिनट, विंडो_के_अंदर)। ref=None तो अभी का IST समय।
+    सक्रिय स्लॉट = वह जो सबसे ताज़ा शुरू हुआ (शुरू ≤ अभी)। अभी − शुरू < 120 मिनट हो तो विंडो के अंदर।
+    कोई सख़्त मिनट-मैच नहीं: 14:00 वाला स्लॉट 14:00 से 15:59 तक कभी भी चलाओ, वही स्लॉट चुना जाएगा।
+    विंडो के बाहर (जैसे रात 23:00) हो तो भी सबसे ताज़ा शुरू हुआ स्लॉट मिलता है (आधी रात पार करके भी)।"""
+    now = _mins(ref) if ref else (lambda d: d.hour * 60 + d.minute)(datetime.now(TZ))
+    best = min(range(len(slots)), key=lambda i: (now - _mins(slots[i])) % 1440)
+    elapsed = (now - _mins(slots[best])) % 1440
+    return best, elapsed, elapsed < SLOT_WINDOW_MIN
 
 
 def current_slot(now: datetime | None = None) -> str:
     env = os.getenv("SLOT")
     if env:
-        return norm_slot(env)
-    now = now or datetime.now(TZ)
-    return slot_for_time(now.strftime("%H:%M"))[0]
+        return env
+    ref = now.strftime("%H:%M") if now else None
+    return SLOTS[slot_for_time(SLOTS, ref)[0]]
 
 
 def account_password(journal: str, email: str) -> str:
@@ -203,4 +189,4 @@ BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट 
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
 TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
 
-VERSION = "2026-12-16-P"
+VERSION = "2026-12-17-H6"
