@@ -213,6 +213,8 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
                 if res.outcome == "done":
                     report.use_id(journal, acc.email)
                     report.use_from(journal, acc.email, res.sender or sender, len(emails))
+                    if (res.sender or sender).lower() != sender.lower():
+                        report.note(f"{journal}: {batch} — From alias {sender} सर्वर ने ठुकराई, मुख्य ID {res.sender} से गया")
                     acc.sent += len(emails)
                     report.ok(journal, ok_n, draft=True)
                     if bad_n:
@@ -327,6 +329,21 @@ def _version_check():
     log(f"वर्ज़न {getattr(config, 'VERSION', 'पुराना config')} | " + " ".join(parts))
     if missing:
         log(f"[गलती] ये फ़ाइलें repo में नहीं मिलीं: {', '.join(missing)}")
+    import glob, re as _re                                # दूसरे/पुराने सिस्टम की फ़ाइल मिल गई हो तो भेजने से पहले ही रोको
+    miss = {}
+    for fp in [os.path.join(base, "main.py")] + sorted(glob.glob(os.path.join(base, "core", "*.py"))):
+        try:
+            src = open(fp, encoding="utf-8").read()
+        except Exception:
+            continue
+        for name in sorted(set(_re.findall(r"\bconfig\.([A-Z][A-Z0-9_]+)\b", src))):
+            if not hasattr(config, name):
+                miss.setdefault(os.path.basename(fp), []).append(name)
+    if miss:
+        for fn, names in miss.items():
+            log(f"[गलती] {fn} को config.{', config.'.join(names)} चाहिए, पर config.py में नहीं है — यह फ़ाइल किसी और/पुराने सिस्टम की है।")
+        log("[रोका] फ़ाइलें आपस में मेल नहीं खातीं — कुछ नहीं भेजा। सारी फ़ाइलें एक ही सही सेट से डालो।")
+        raise SystemExit(1)
     if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and os.environ.get("AUTO_RUN") != "1":
         log("[रोका] यह GitHub schedule से अपने-आप शुरू हुआ रन है और AUTO_RUN=1 नहीं — कुछ नहीं भेजा।")
         raise SystemExit(0)
