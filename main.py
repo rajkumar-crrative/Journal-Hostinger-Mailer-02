@@ -154,26 +154,30 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
         book = book_factory()
         if slot_idx is None:
             slot_idx = config.SLOTS.index(slot) if slot in config.SLOTS else 0
-        want = config.slot_account(slot_idx, journal)        # इस स्लॉट + जर्नल की तय ID (config.SLOT_ACCOUNTS)
-        strict = bool(want) and config.STRICT_SLOT_ACCOUNT
-        primary = next((i for i, x in enumerate(accs) if want and x.email.lower() == want.lower()), None)
-        if primary is None:
-            if strict:
-                msg = f"तय ID {want} Hostinger_Accounts में Active नहीं मिली — दूसरी ID से नहीं भेजा, जर्नल रोका"
-                log(f"  [रुका] {journal}: स्लॉट {slot}: {msg}")
-                report.fail(journal, 0, msg)
-                return
-            primary = slot_idx % len(accs)
+        wrong = [x.email for x in accs if not x.email.lower().endswith("@" + config.JOURNAL_DOMAIN.get(journal, "?"))]
+        if wrong:                                            # गलत जर्नल की ID लगी हो तो उस जर्नल से कुछ नहीं जाएगा
+            log(f"[गलती] {journal}: Hostinger_Accounts में ये ID इस जर्नल की नहीं हैं: {', '.join(wrong)} — {journal} रोका")
+            report.fail(journal, 0, f"{journal}: गलत ID {', '.join(wrong)} (Hostinger_Accounts जाँचो)")
+            return
+        primary = config.primary_account(journal, slot, slot_idx, accs)
+        if primary is None:                                  # तय ID Active सूची में नहीं → दूसरी ID नहीं लगाएँगे
+            want = config.SLOT_ACCOUNTS.get(slot, {}).get(journal)
+            log(f"[गलती] {journal}: स्लॉट {slot} की तय ID '{want}@{config.JOURNAL_DOMAIN[journal]}' Hostinger_Accounts में Active नहीं — {journal} रोका")
+            report.fail(journal, 0, f"{journal}: तय ID {want}@{config.JOURNAL_DOMAIN[journal]} Active नहीं")
+            return
+        if not config.ALLOW_ACCOUNT_FALLBACK:                # सिर्फ़ तय ID; बंद/थ्रॉटल हो तो दूसरे स्लॉट की ID नहीं, जर्नल रुकेगा
+            accs, primary = [accs[primary]], 0
         rot = accounts.Rotator(accs, primary)
-        report.planned[journal] = accs[primary].email
-        log(f"  {journal}: स्लॉट {slot} (क्रम {slot_idx + 1}) की तय ID = {accs[primary].email}"
-            f"{' — सिर्फ़ यही, दूसरी ID कभी नहीं' if strict else ' (सारे ड्राफ़्ट इसी से)'}")
+        log(f"  {journal}: स्लॉट {slot} का अकाउंट = {accs[primary].email} (सारे ड्राफ़्ट इसी से)")
         subj = itertools.cycle(subj_list)
         # रोज़ नया subject: दिन के हिसाब से शुरुआत (दिन×20 + स्लॉट×5), इसलिए आज के 20 subject कल दोहराते नहीं
         offset = (config.now_ist_dt().toordinal() * 20 + slot_idx * len(groups)) % len(subj_list)
         for _ in range(offset):
             next(subj)
         hhmm = slot.replace(":", "")
+        from_ids = config.from_ids(accs[primary].email)      # इस लॉगिन की From IDs (मुख्य + alias)
+        from_start = (config.now_ist_dt().toordinal() + slot_idx) % len(from_ids)   # रोज़/स्लॉट के साथ शुरुआत खिसकती है
+        log(f"  {journal}: From IDs ({len(from_ids)}): {', '.join(from_ids)}")
         for n, grp in enumerate(groups, start=1):
             if time.time() > deadline:
                 report.note(f"{journal}: समय-सीमा पूरी — बाक़ी ड्राफ़्ट Pending रखे")
@@ -184,30 +188,33 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
             subject = next(subj)
             placed = False
             rot.i = primary                                  # हर ड्राफ़्ट उसी अकाउंट से; बंद हो तभी अगला
-            for _ in range(1 if strict else len(accs)):      # सख़्त: सिर्फ़ तय ID; वरना बंद होने पर अगले से
+            for _ in range(len(accs)):                       # अकाउंट बंद हो तो अगले से वही ड्राफ़्ट
                 acc = rot.next()
                 if acc is None:
                     break
                 if not safety.within_daily_cap(acc.sent, len(emails)):
                     acc.disabled, acc.note = True, "दैनिक सीमा"
                     continue
-                frm = config.from_for_draft(journal, acc.email, n - 1)        # 5-ID रोटेशन: ड्राफ़्ट n → ग्रुप की n-वीं From ID
-                report.group(journal, slot, acc.email, config.from_ids(journal, acc.email))
-                sheets.update_status(book, journal, rows, config.ST_SENDING, batch, config.now_ist())  # दावा
                 try:
-                    res = delivery.deliver(acc, emails, subject, html, mode, from_addr=frm)
-                except Exception as e:                       # अनपेक्षित गलती: पंक्तियाँ "Sending" में अटकें नहीं; Check = सुरक्षित (दोहराव नहीं)
-                    res = delivery.Result("unknown", note=f"अनपेक्षित गलती: {str(e)[:120]}")
+                    sheets.update_status(book, journal, rows, config.ST_SENDING, batch, config.now_ist())  # दावा
+                    sender = from_ids[(from_start + n - 1) % len(from_ids)] if acc.email.lower() == accs[primary].email.lower() else acc.email
+                    res = delivery.deliver(acc, emails, subject, html, mode, from_addr=sender)
+                except Exception as e:                       # भेजने से पहले की अनजानी गलती → ईमेल "Sending" में अटकें नहीं
+                    try:
+                        sheets.update_status(book, journal, rows, config.ST_PENDING, "", "")
+                    except Exception:
+                        pass
+                    log(f"[गलती] {journal} {batch}: डिलीवरी से पहले अनजानी गलती — {len(rows)} ईमेल Pending में लौटाईं, {journal} रोका: {str(e)[:120]}")
+                    report.fail(journal, 0, f"{journal} {batch}: अनजानी गलती — {str(e)[:120]}")
+                    return
                 ok_n, bad_n = _apply(book, sheets, journal, rows, emails, res, mode, batch)
-                log(f"  {journal} {batch} | लॉगिन {acc.email} | From {res.from_used or frm} | {len(emails)} BCC | {res.outcome} "
+                log(f"  {journal} {batch} | लॉगिन {acc.email} | From {res.sender or sender} | {len(emails)} BCC | {res.outcome} "
                     f"(गए {ok_n}, विफल {bad_n}) {res.note}\n      विषय: {subject}\n      बॉडी: {body_peek(html)}")
                 if res.outcome == "done":
+                    report.use_id(journal, acc.email)
+                    report.use_from(journal, acc.email, res.sender or sender, len(emails))
                     acc.sent += len(emails)
-                    report.ok(journal, ok_n, draft=True, acct=acc.email, frm=res.from_used or frm)
-                    if "ठुकराई" in (res.note or "") and "alias" in (res.note or ""):
-                        report.note(f"{journal}: {batch} — {res.note[:160]}")
-                    if "Sent-कॉपी नहीं" in (res.note or ""):
-                        report.nocopy[journal] += 1
+                    report.ok(journal, ok_n, draft=True)
                     if bad_n:
                         report.fail(journal, bad_n, f"{batch}: {bad_n} ईमेल सर्वर ने ठुकराईं")
                     if bad_n / max(len(emails), 1) > config.MAX_REFUSED_RATIO:     # सिर्फ़ चेतावनी: काम नहीं रुकता
@@ -221,11 +228,8 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
                     continue                                 # अगले अकाउंट से वही ड्राफ़्ट
                 placed = True                                # अन्य नतीजे पर इस ड्राफ़्ट से आगे बढ़ो
                 break
-            if not placed:
-                why = (f"तय ID {accs[primary].email} से नहीं जा सका ({accs[primary].note or 'विफल'}) — दूसरी ID से नहीं भेजा, जर्नल रोका"
-                       if strict else "सारे अकाउंट बंद — जर्नल रोका")
-                log(f"  [रुका] {journal}: {why}")
-                report.note(f"{journal}: {why}; ईमेल Pending हैं")
+            if acc is None and not placed:
+                report.note(f"{journal}: सारे अकाउंट बंद — जर्नल रोका, ईमेल Pending हैं")
                 return
             if n < len(groups):
                 safety.pause("batch")                        # अगले ड्राफ़्ट से पहले 2-4 मिनट
@@ -235,24 +239,22 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
 
 def run_slot(book, a) -> None:
     from core import accounts, delivery, matter, report as rep, safety, sheets, subjects
+    sheet_slots = list(config.SLOTS)                         # स्लॉट-समय सीधे कोड/Variable से — शीट के समय पर निर्भर नहीं
     slot = (a.slot or "").strip()
-    now_hm = config.now_ist_dt().strftime("%H:%M")
-    if not slot:                                             # खाली = अभी के समय की 2-घंटे वाली विंडो का स्लॉट
-        slot, why = config.slot_for_time(now_hm)
-        log(f"स्लॉट खाली — अभी {now_hm}: {why}")
-    else:
-        slot = config.norm_slot(slot)                        # "6:00" → "06:00"
-        if slot not in config.SLOTS:                         # दिया समय स्लॉट का समय नहीं → उसी समय की विंडो वाला स्लॉट
-            real, why = config.slot_for_time(slot)
-            log(f"दिया समय {slot} स्लॉट-समय नहीं — {why}")
-            slot = real
-    slot_idx = config.SLOTS.index(slot)                      # अकाउंट/सब्जेक्ट/प्लान सब इसी एक क्रम से (दूसरे स्लॉट की ID नहीं मिलेगी)
-    log(f"सक्रिय स्लॉट {slot} (क्रम {slot_idx + 1}/{len(config.SLOTS)}) — अब अकाउंट इसी क्रम से")
+    if slot and ":" in slot:                                 # "8:00" → "08:00"
+        h, m = slot.split(":", 1)
+        slot = f"{int(h):02d}:{int(m):02d}"
+    if slot and slot in sheet_slots:                         # ठीक स्लॉट-समय दिया (जैसे cron से 14:00) → वही स्लॉट
+        slot_idx = sheet_slots.index(slot)
+    else:                                                    # खाली या स्लॉट-समय से अलग (देर/मैनुअल रन) → 2 घंटे की विंडो से सक्रिय स्लॉट
+        ref = slot or None
+        slot_idx, elapsed, inside = config.slot_for_time(sheet_slots, ref)
+        shown = ref or config.now_ist_dt().strftime("%H:%M")
+        slot = sheet_slots[slot_idx]
+        log(f"रन-समय {shown} → सक्रिय स्लॉट {slot} (क्रम {slot_idx + 1}); शुरू हुए {elapsed // 60} घं {elapsed % 60} मि, "
+            + ("2 घंटे की विंडो के अंदर" if inside else "विंडो के बाहर — सबसे ताज़ा शुरू हुआ स्लॉट लिया"))
     month = config.month_label()
     report = rep.Report(a.mode, slot, month)
-    report.dry = bool(config.DRY_RUN)
-    if config.DRY_RUN:
-        log("⚠️ DRY-RUN चालू है — कोई मेल नहीं जाएगा, शीट में कुछ नहीं लिखा जाएगा (असली भेजने के लिए dry_run=0)")
     if config.BOUNCE_CLEAN:                                  # खराब ईमेल पहले हटाओ, फिर नई चुनो
         try:                                                 # कोई भी गड़बड़ हो (फ़ाइल न मिले तब भी) तो मुख्य काम नहीं रुकता
             from core import bounce
@@ -294,6 +296,11 @@ def run_slot(book, a) -> None:
         return
 
     log(f"स्लॉट {slot} | मोड={a.mode} | जर्नल: " + ", ".join(f"{j}={len(g)} ड्राफ़्ट" for j, g, *_ in jobs))
+    log(f"इस स्लॉट ({slot}) में किस जर्नल का मेल किस ID से जाएगा:")
+    for j, g, h, sl, accs in jobs:
+        pi = config.primary_account(j, slot, slot_idx, accs)
+        log(f"   {j:6} → {accs[pi].email if pi is not None else '⚠ तय ID Active नहीं'}   ({len(g)} ड्राफ़्ट × 50)"
+            + (f"   From IDs: {', '.join(config.from_ids(accs[pi].email))}" if pi is not None else ""))
     deadline = time.time() + config.MAX_RUN_MINUTES * 60
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:    # तीनों जर्नल एक साथ (अलग अकाउंट, अलग थ्रेड)
         futs = [ex.submit(journal_worker, j, g, a.mode, slot, month, report, deadline, h, sl, accs,
