@@ -208,7 +208,7 @@ def journal_worker(journal, groups, mode, slot, month, report, deadline, html, s
                     report.fail(journal, 0, f"{journal} {batch}: अनजानी गलती — {str(e)[:120]}")
                     return
                 ok_n, bad_n = _apply(book, sheets, journal, rows, emails, res, mode, batch)
-                log(f"  {journal} {batch} | लॉगिन {acc.email} | From {res.sender or sender} | {len(emails)} BCC | {res.outcome} "
+                log(f"  {journal} {batch} | लॉगिन {acc.email} | From {res.sender or sender} | {len(emails)} ईमेल (To {min(len(emails), config.TO_COUNT)} + Bcc {max(0, len(emails) - config.TO_COUNT)}) | {res.outcome} "
                     f"(गए {ok_n}, विफल {bad_n}) {res.note}\n      विषय: {subject}\n      बॉडी: {body_peek(html)}")
                 if res.outcome == "done":
                     report.use_id(journal, acc.email)
