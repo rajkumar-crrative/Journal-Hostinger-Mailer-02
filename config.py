@@ -109,8 +109,8 @@ def is_own(email: str) -> bool:
     return str(email).strip().lower() in OWN_EMAILS
 
 
-TO_COUNT = int(os.getenv("TO_COUNT", "10"))   # हर ड्राफ़्ट की 50 में से इतनी ईमेल To में, बाकी BCC में
-EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 (BCC)
+TO_COUNT = int(os.getenv("TO_COUNT", "45"))   # हर ड्राफ़्ट की 50 में से इतनी ईमेल To में (45), बाकी BCC में (5)
+EMAILS_PER_DRAFT = 50                 # लॉक: हमेशा 50 (To + BCC मिलाकर)
 DRAFTS_PER_SLOT = int(os.getenv("DRAFTS_PER_SLOT", 5))   # Time_Slots_Schedule से बदल सकता है
 ALLOW_PARTIAL_DRAFT = os.getenv("ALLOW_PARTIAL_DRAFT", "0") == "1"
 DAILY_PER_ACCOUNT_MAX = int(os.getenv("DAILY_PER_ACCOUNT_MAX", 500))
@@ -192,4 +192,4 @@ BOUNCE_CLEAN = os.getenv("BOUNCE_CLEAN", "1") == "1"   # हर स्लॉट 
 BOUNCE_DAYS = int(os.getenv("BOUNCE_DAYS", "3"))        # पिछले कितने दिन का Inbox देखना
 TEST_IGNORE_SENT = os.getenv("TEST_IGNORE_SENT", "1") == "1"   # हाथ के टेस्ट में Status=Sent वाली पंक्तियाँ भी फिर भेजो (0 = Sent छोड़ो)
 
-VERSION = "2026-12-17-H7"
+VERSION = "2026-12-18-H9"
